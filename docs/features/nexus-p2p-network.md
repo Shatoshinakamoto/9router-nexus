@@ -1,0 +1,109 @@
+# NEXUS P2P Network provider (`nexus-p2p`)
+
+## Overview
+
+Lets 9Router send requests to a [nexus-p2p-network](https://github.com/Shatoshinakamoto/nexus-p2p-network)
+gateway: a decentralized network of peer nodes behind one OpenAI-compatible endpoint. Any 9Router client
+(Claude Code, Codex, Cursor, IDEs) can then use network models like any other provider, and can choose
+**where** a request runs (tier, engine lane, trust level, split-model pool) without new 9Router UI.
+
+This is the fork's own implementation. The 9router tab inside NEXUS Engine is a separate product with its
+own network support (plan id NSR-40..42); nothing here is shared with it.
+
+Full cross-app plan (selection everywhere, free/paid with a crypto allowance, pooled small-device tiers):
+nexus-p2p-network `docs/features/network-selection-and-9router-plan.md`.
+
+## How it works
+
+```mermaid
+flowchart LR
+  C[Client] -->|model nexus-p2p/qwen2.5:7b#tier=apex| R[9Router chat handler]
+  R --> E[NexusP2pExecutor]
+  E -->|strip #selector, add X-P2P-* headers, Bearer key| G[Gateway /v1/chat/completions]
+  G --> N[Peer node in tier apex]
+```
+
+| File | Role |
+|---|---|
+| `open-sse/services/nexusP2p.js` | selector parser, header mapping, gateway URL rules, `/v1/models` normalizer |
+| `open-sse/executors/nexus-p2p.js` | executor: URL, body model, headers, local 400 on bad input |
+| `open-sse/providers/registry/nexus-p2p.js` | provider entry (aliases `p2p`, `nexus-network`) |
+| `src/app/api/providers/[id]/models/route.js` | live catalogue from the gateway, tiers shown in names |
+| `src/app/api/providers/validate/route.js` | "Check" button: `GET {gateway}/v1/models` with the key |
+| `src/app/(dashboard)/dashboard/providers/[id]/AddApiKeyModal.js` | Gateway URL + routing defaults fields |
+
+### Selector grammar
+
+`<model>#key=value,...` (also the "Routing defaults" field, without the model):
+
+| Key | Values | Sent to the gateway as |
+|---|---|---|
+| `tier` | 1-8 tier names joined by `|`, tried in order (gateway default tiers: `edge`, `mid`, `apex`) | `X-P2P-Route: custom:t1[/lane],t2...` |
+| `engine` | `auto`, `ollama`, `nexus`, `nexus-proxy`, `nexus-native`, `nexus-slice`, `mixed` | `X-P2P-Engine-Policy` (and inside each tier step when allowed there) |
+| `route` | `climb-up` (smaller tiers first), `climb-down` (larger first) | `X-P2P-Route` |
+| `mode` | `climb`, `tiered` | `X-P2P-Mode` |
+| `trust` | `public`, `trusted`, `private` (the gateway can only raise the key's minimum) | `X-P2P-Trust` |
+| `distributed` or `pool=distributed` | the split-model pool | `X-P2P-Cluster: distributed` |
+
+Precedence: model suffix > X-P2P-* headers the client sent to 9Router (`X-P2P-Engine-Policy`, `-Mode`,
+`-Trust`, `-Route`, `-Cluster`) > the connection's routing defaults. `tier` and `route` exclude each other;
+`distributed` excludes both. `#` cannot occur in gateway model ids, so it never collides with a name.
+
+## How it is secure
+
+| Threat | Control | Reference |
+|---|---|---|
+| Header injection through model text or client headers | allow-list parse; header values rebuilt from tokens, never copied | CWE-20, CWE-113, ASVS V5.1.3 |
+| Key sent in clear to a remote gateway | plain `http` refused unless the host is loopback | CWE-319, NIST SC-8 |
+| SSRF / odd schemes, key replay on redirect | `http(s)` only, no userinfo/query, `redirect: "error"` on catalogue and check calls | CWE-918 |
+| Hostile gateway catalogue rendered in the dashboard | ids and tier names re-checked with the gateway's own regexes, max 2000 rows | CWE-79 |
+| Bad input causing retries/fallback storms | refused locally with HTTP 400 `nexus_p2p_selector`; nothing sent upstream | fail closed |
+| Reflection in errors | refusal texts are fixed and never echo input | CWE-209 |
+
+The API key is stored and sent like every other 9Router API-key provider (Bearer header only).
+Following these practices does not by itself make a deployment compliant with any standard.
+
+## How to use it
+
+1. Run or reach a gateway (default `http://127.0.0.1:8080`; remote gateways need `https://`).
+2. Dashboard → Providers → **NEXUS P2P Network** → Add: name, API key (from the gateway), gateway URL,
+   optional routing defaults such as `trust=trusted,engine=nexus-native`. Press **Check**.
+3. Use models as `nexus-p2p/<model>` (or `p2p/<model>`), for example:
+
+```bash
+curl http://localhost:20128/v1/chat/completions -H "Authorization: Bearer $NINEROUTER_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"model":"nexus-p2p/qwen2.5:7b#tier=mid|apex,engine=nexus-native","messages":[{"role":"user","content":"hi"}]}'
+```
+
+Other examples: `nexus-p2p/combo:auto` (gateway's own combo), `nexus-p2p/llama3.1:8b#route=climb-up`
+(cheapest tier first), `nexus-p2p/big-model#distributed`. A client can instead send
+`X-P2P-Trust: private` to 9Router and it is forwarded after validation.
+
+## Dependencies
+
+No new packages. Uses Node's `URL` and `fetch`. CVE check: not applicable (no dependency change, 2026-12-19).
+
+## Limitations & known risks
+
+- Routing defaults can be set when adding a connection only (edit later: NSR-2).
+- The answer's `served_model_engine` and `X-P2P-Job-Id` are not yet shown in 9Router's logs (NSR-3).
+- Gateway combos are not listed (the gateway has no client combo list yet, NSR-11); `combo:auto` is seeded.
+- A client `X-P2P-Route: custom:...` header keeps only the tier names of each step, not per-step lanes.
+- LAN gateways over plain `http` are refused by design; put them behind TLS.
+- Free/paid selection and the crypto allowance are planned (NSR-30..34), not built.
+
+## Troubleshooting
+
+| Symptom | Fix |
+|---|---|
+| 400 `nexus_p2p_selector` | fix the `#...` part or the saved routing defaults; the message names the key |
+| "must use https unless it is on this machine" | use `https://` or a loopback address |
+| 503 `no_eligible_node` from the gateway | no peer at that trust/tier; widen `tier` or lower `trust` |
+| Empty model list | check the key on the gateway (`GET /v1/models` must answer 200) |
+
+## Test evidence
+
+`tests/unit/nexus-p2p-provider.test.js` (30 tests, incl. a real HTTP round trip to a local server that
+records the gateway request). Full suite 2026-12-19: 5291 pass / 51 fail, no test that passed before
+fails now (baseline 5284 / 55, checked with a before/after JSON comparison).
