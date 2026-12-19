@@ -1,3 +1,8 @@
+# Unreleased
+
+## Features
+- **NEXUS P2P Network**: new `nexus-p2p` provider (aliases `p2p`, `nexus-network`) for nexus-p2p-network gateways — per-connection gateway URL, API key and routing defaults; a `#selector` on the model id (e.g. `nexus-p2p/qwen2.5:7b#tier=apex,engine=nexus-native,trust=trusted`) or allow-listed `X-P2P-*` client headers choose tier, engine lane, route, mode, trust or the split-model pool; live catalogue shows which tiers have each model. Bad selectors are answered locally with HTTP 400; remote gateways must use https. Docs: `docs/features/nexus-p2p-network.md`.
+
 # v0.6.3 (2026-12-15)
 
 ## Features

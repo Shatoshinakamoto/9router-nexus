@@ -67,6 +67,7 @@ import p64 from "./nvidia.js";
 import p65 from "./ollama-local.js";
 import p66 from "./ollama.js";
 import p123 from "./ollama-search.js";
+import p162 from "./nexus-p2p.js";
 import p67 from "./openai.js";
 import p68 from "./opencode-go.js";
 import p68z from "./opencode-zen.js";
@@ -310,4 +311,5 @@ export default [
   p159,
   p160,
   p161,
+  p162,
 ];

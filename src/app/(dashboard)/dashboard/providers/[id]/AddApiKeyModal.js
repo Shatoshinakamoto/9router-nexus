@@ -13,6 +13,9 @@ const BULK_PLACEHOLDER = `name1|sk-key1\nname2|sk-key2\nsk-key-only-auto-named`;
 export default function AddApiKeyModal({ isOpen, provider, providerName, isCompatible, isAnthropic, authType, authHint, website, proxyPools, error, existingNames, onSave, onBulkDone, onClose }) {
   const NONE_PROXY_POOL_VALUE = "__none__";
   const isOllamaLocal = provider === "ollama-local";
+  // nexus-p2p-network gateway: needs a gateway URL + optional routing defaults (selector grammar
+  // in open-sse/services/nexusP2p.js; the server re-validates both, the UI only collects text).
+  const isNexusP2p = provider === "nexus-p2p";
   const isCookie = authType === "cookie";
   const isXaiApiKey = provider === "xai" && !isCookie;
   const credentialLabel = isCookie ? "Cookie Value" : provider === "qoder" || provider === "qoder-cn" ? "Personal Access Token (PAT)" : "API Key";
@@ -39,6 +42,8 @@ export default function AddApiKeyModal({ isOpen, provider, providerName, isCompa
     priority: 1,
     proxyPoolId: NONE_PROXY_POOL_VALUE,
     ollamaHostUrl: "",
+    p2pGatewayUrl: "",
+    p2pSelector: "",
   });
   const [azureData, setAzureData] = useState({
     azureEndpoint: "",
@@ -109,6 +114,12 @@ export default function AddApiKeyModal({ isOpen, provider, providerName, isCompa
   const buildProviderSpecificData = () => {
     if (isOllamaLocal && formData.ollamaHostUrl.trim()) {
       return { baseUrl: formData.ollamaHostUrl.trim() };
+    }
+    if (isNexusP2p) {
+      const data = {};
+      if (formData.p2pGatewayUrl.trim()) data.baseUrl = formData.p2pGatewayUrl.trim();
+      if (formData.p2pSelector.trim()) data.p2pSelector = formData.p2pSelector.trim();
+      return data;
     }
     if (isAzure) {
       return {
@@ -328,6 +339,28 @@ export default function AddApiKeyModal({ isOpen, provider, providerName, isCompa
               </Button>
             </div>
           </div>
+        )}
+        {isNexusP2p && (
+          <>
+            <Input
+              label="Gateway URL"
+              value={formData.p2pGatewayUrl}
+              onChange={(e) => setFormData({ ...formData, p2pGatewayUrl: e.target.value })}
+              placeholder="http://127.0.0.1:8080"
+            />
+            <Input
+              label="Routing defaults (optional)"
+              value={formData.p2pSelector}
+              onChange={(e) => setFormData({ ...formData, p2pSelector: e.target.value })}
+              placeholder="tier=apex,engine=nexus-native,trust=trusted"
+            />
+            <p className="text-xs text-text-muted">
+              Leave the URL blank for a gateway on this machine. Remote gateways must use <code>https://</code>.
+              Routing keys: <code>tier=NAME|NAME</code>, <code>engine=</code>auto, ollama, nexus, nexus-proxy, nexus-native, nexus-slice or mixed,
+              <code> route=climb-up|climb-down</code>, <code>mode=climb|tiered</code>, <code>trust=public|trusted|private</code>, <code>distributed</code>.
+              A model id can override them per request, e.g. <code>nexus-p2p/qwen2.5:7b#tier=apex</code>.
+            </p>
+          </>
         )}
         {provider === "commandcode" && (
           <div className="flex items-center justify-between p-3 rounded bg-accent/10 border border-accent/20">

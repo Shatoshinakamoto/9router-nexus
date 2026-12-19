@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { resolveNexusP2pBaseUrl } from "open-sse/services/nexusP2p.js";
 import { ACCEPT_ENCODING } from "open-sse/utils/zstdCompat.js";
 import { getProviderNodeById } from "@/models";
 import { isOpenAICompatibleProvider, isAnthropicCompatibleProvider, isCustomEmbeddingProvider, AI_PROVIDERS } from "@/shared/constants/providers";
@@ -454,6 +455,24 @@ export async function POST(request) {
           } else {
             isValid = res.ok;
           }
+          break;
+        }
+
+        case "nexus-p2p": {
+          // SECURITY: same URL rules as the executor (https unless loopback, no userinfo);
+          // redirects refused so the key is never replayed to another host (CWE-918).
+          let base;
+          try {
+            base = resolveNexusP2pBaseUrl(providerSpecificData?.baseUrl);
+          } catch (err) {
+            return NextResponse.json({ valid: false, error: err.message });
+          }
+          const res = await fetch(`${base}/v1/models`, {
+            headers: { Authorization: `Bearer ${apiKey}` },
+            signal: AbortSignal.timeout(8000),
+            redirect: "error",
+          });
+          isValid = res.ok;
           break;
         }
 

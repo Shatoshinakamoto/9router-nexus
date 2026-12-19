@@ -4,6 +4,7 @@ import { isOpenAICompatibleProvider, isAnthropicCompatibleProvider } from "@/sha
 import { GEMINI_CONFIG, ZED_HOSTED_CONFIG } from "@/lib/oauth/constants/oauth";
 import { refreshGoogleToken, refreshCodexToken, updateProviderCredentials } from "@/sse/services/tokenRefresh";
 import { resolveOllamaLocalHost } from "open-sse/config/providers.js";
+import { resolveNexusP2pBaseUrl, normalizeNexusP2pModels } from "open-sse/services/nexusP2p.js";
 import { getModelsByProviderId } from "open-sse/config/providerModels.js";
 import { ANTIGRAVITY_IDE_BASE_URL, ANTIGRAVITY_IDE_USER_AGENT, ANTIGRAVITY_IDE_VERSION } from "open-sse/providers/shared.js";
 import { resolveKiroModels } from "open-sse/services/kiroModels.js";
@@ -598,6 +599,29 @@ const PROVIDER_MODELS_CONFIG = {
         warning: result.warning || "Grok CLI returned no live models; using static catalog.",
       };
     },
+  },
+  // nexus-p2p-network gateway: live catalogue from {gateway}/v1/models (needs the gateway API key).
+  // SECURITY: the URL passes resolveNexusP2pBaseUrl (http(s) only, https unless loopback, no
+  // userinfo — CWE-918/CWE-319); rows are allow-list filtered in normalizeNexusP2pModels.
+  "nexus-p2p": {
+    customResolver: async (connection) => {
+      let base;
+      try {
+        base = resolveNexusP2pBaseUrl(connection.providerSpecificData?.baseUrl);
+      } catch (err) {
+        return { error: err.message, status: 400 };
+      }
+      const response = await fetch(`${base}/v1/models`, {
+        method: "GET",
+        headers: { Authorization: `Bearer ${connection.apiKey || ""}` },
+        signal: AbortSignal.timeout(10000),
+        redirect: "error",
+      });
+      if (!response.ok) {
+        return { error: `Failed to fetch models: ${response.status}`, status: response.status };
+      }
+      return { models: normalizeNexusP2pModels(await response.json()) };
+    }
   },
   "ollama-local": {
     customResolver: async (connection) => {
