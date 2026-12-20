@@ -39,6 +39,8 @@ const PUBLIC_PREFIXES = ["/v1", "/v1beta", "/api/v1", "/api/v1beta", "/codex", "
 
 // Always require JWT token regardless of requireLogin setting
 const ALWAYS_PROTECTED = [
+  // SECURITY: NSR-32 network wallet spends money; always needs a dashboard session (NIST AC-3).
+  "/api/network-wallet",
   "/api/shutdown",
   "/api/settings/database",
   "/api/version/shutdown",
@@ -73,6 +75,8 @@ const PROTECTED_API_PATHS = [
 
 // Routes that spawn child processes or read host secrets — restrict to localhost.
 const LOCAL_ONLY_PATHS = [
+  // SECURITY: key import/create carries a secret key; loopback browser only (CWE-522).
+  "/api/network-wallet/key",
   "/api/cli-tools/cowork-settings",
   "/api/cli-tools/antigravity-mitm",
   "/api/mcp/",

@@ -91,7 +91,7 @@ No new packages. Uses Node's `URL` and `fetch`. CVE check: not applicable (no de
 - Gateway combos are not listed (the gateway has no client combo list yet, NSR-11); `combo:auto` is seeded.
 - A client `X-P2P-Route: custom:...` header keeps only the tier names of each step, not per-step lanes.
 - LAN gateways over plain `http` are refused by design; put them behind TLS.
-- Free/paid selection and the crypto allowance are planned (NSR-30..34), not built.
+- Paid jobs: see `docs/features/network-wallet.md` (NSR-32). Solana/Sui payments are not built yet (NSR-36).
 
 ## Troubleshooting
 
