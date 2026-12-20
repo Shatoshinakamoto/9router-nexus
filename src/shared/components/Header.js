@@ -113,6 +113,13 @@ const getPageInfo = (pathname) => {
       icon: "security",
       breadcrumbs: [],
     };
+  if (pathname.includes("/network-wallet"))
+    return {
+      title: "Network Wallet",
+      description: "Pay nexus-p2p-network gateways for paid jobs, within your caps",
+      icon: "account_balance_wallet",
+      breadcrumbs: [],
+    };
   if (pathname.includes("/token-saver"))
     return {
       title: "Token Saver",

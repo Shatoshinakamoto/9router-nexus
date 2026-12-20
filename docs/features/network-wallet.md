@@ -1,0 +1,124 @@
+# Network Wallet: paid nexus-p2p-network jobs (NSR-32)
+
+## Overview
+
+A nexus-p2p-network gateway can sell jobs: when a request is marked paid, the gateway answers HTTP 402 with a
+signed price quote (x402 v2). The Network Wallet lets 9Router answer that quote by itself, so any client that
+talks to 9Router (Claude Desktop, Claude Code, Cursor, scripts) can use paid jobs without knowing anything about
+crypto. Free use is unchanged and needs no wallet.
+
+Spending only happens inside limits the owner sets on the **Network Wallet** dashboard page: an on/off switch,
+a per-request cap, a per-day cap (UTC day), an optional end date and the chains allowed. These limits are the
+"spending passport".
+
+## How it works
+
+```mermaid
+sequenceDiagram
+  participant C as Client (Claude Desktop…)
+  participant R as 9Router nexus-p2p executor
+  participant W as Network Wallet (local files)
+  participant G as nexus-p2p-network gateway
+  participant F as x402 facilitator
+  C->>R: chat request (model nexus-p2p/…)
+  R->>G: POST /v1/chat/completions + X-P2P-Pay: paid
+  G-->>R: 402 + PAYMENT-REQUIRED (quote signed by the gateway key)
+  R->>W: quote signed by the pinned key? price within caps? reserve
+  W-->>R: reservation + key (in memory only)
+  R->>R: sign EIP-3009 TransferWithAuthorization, wipe key
+  R->>G: same request + PAYMENT-SIGNATURE (once, no retries)
+  G->>F: /verify, /settle
+  G-->>R: 200 answer + X-P2P-Pay-Receipt (signed receipt)
+  R->>W: receipt signed by the pinned key? mark "paid", else "unconfirmed"
+  R-->>C: the answer
+```
+
+Pieces:
+
+| File | Role |
+|---|---|
+| `open-sse/services/nexusPay.js` | quote/receipt canonical strings, Ed25519 checks, passport rules, chain choice, EIP-3009 signing |
+| `src/lib/networkWallet.js` | wallet store: sealed key, passport, pinned gateway keys, spend history, reservations |
+| `open-sse/executors/nexus-p2p.js` | sends `X-P2P-Pay: paid` for paid connections; on 402 pays once and resends |
+| `src/app/api/network-wallet/*` | dashboard API: status + passport, key create/import/remove, pin/unpin gateway keys |
+| `src/app/(dashboard)/dashboard/network-wallet/` | the dashboard page |
+
+Signed strings are shared with the gateway (`pay_quotes.go`, `pay_settle.go` in nexus-p2p-network):
+
+- quote: `"NEXUS-PAY-QUOTE-v1\0"` + fields joined by `\n` (see `quoteCanonical`);
+- receipt: `"NEXUS-PAY-RECEIPT-v1\0"` + fields joined by `\n` (see `receiptCanonical`).
+
+`tests/fixtures/nexus-pay/pay-quote-vector.json` and `pay-receipt-vector.json` are copies of the gateway's test
+vectors; the tests fail if either side changes the format.
+
+Payment: the wallet holds one secp256k1 key, so its address is the same on every EVM chain (Ethereum, Base,
+Polygon, Arbitrum, Optimism, Avalanche, BNB Smart Chain, zkSync Era, Linea, Scroll, Kite). It pays the x402
+"exact" scheme with an EIP-3009 `TransferWithAuthorization` signed under the token's EIP-712 domain (name and
+version come from the quote's `extra`). Solana and Sui are listed by the gateway but not signed yet (NSR-36).
+
+## How it is secure
+
+| Threat | Control | Reference |
+|---|---|---|
+| A fake or hijacked gateway asks for money | the quote must be signed by the gateway key the owner **pinned**; the key inside the quote is ignored | CWE-347, NIST SC-12 |
+| Price, payee or token changed in transit | `payTo`, `asset`, `amount`, network and price are inside the signed quote; the EIP-712 `name`/`version` are not, but a changed domain only makes the signature invalid for the token contract named in the signed `asset` | CWE-345 |
+| Runaway spending (loops, agents) | off by default; per-request and per-day caps checked and reserved under one lock before signing; end date | NIST AC-3, AC-6 |
+| Double payment | one paid attempt per quote, no executor retries on the paid resend; reservations stay counted when no valid receipt comes back | CWE-837 |
+| Key theft from backups or cloud sync | key kept outside SQLite in `network-wallet.json`, sealed with AES-256-GCM under a random key in `network-wallet.key`, both mode 0600 | CWE-312, NIST SC-28 |
+| Key leak through the API or logs | no route returns the key; status returns the address only; key wiped from memory after signing; import field is a password field cleared after sending | CWE-200, CWE-316, CWE-532 |
+| Remote or cross-site use of the wallet API | `/api/network-wallet*` always needs a dashboard session; key create/import is loopback-only with an Origin check | NIST AC-3, CWE-352 |
+| Pin fetch to arbitrary hosts | pinning reads `/v1/p2p/pay/quote-key` from the saved connection URL only (https or loopback), no redirects, 10 s timeout | CWE-918 |
+
+Writing this code does not by itself make the system compliant with any standard; that needs an assessment.
+
+## How to use it
+
+1. Open **Network Wallet** in the sidebar.
+2. **Create wallet** (new random key) or import a 64-hex key you hold. Send the shown address a small USDC
+   balance on the chain you want to use.
+3. Set the caps, tick the chains in the order you prefer, **Save caps**, then switch **Allow paid jobs** on.
+4. Under **Gateways**, set a nexus-p2p connection to **Paid allowed** and press **Pin quote key**. Compare the
+   pinned key with the one your gateway operator published.
+5. Use the connection as usual, e.g. model `nexus-p2p/qwen2.5:7b`. Paid jobs show up under **Recent payments**.
+
+New connections can choose **Payment: Paid jobs from my Network Wallet** in the add dialog.
+
+## Dependencies
+
+| Package | Version | Purpose | CVE check |
+|---|---|---|---|
+| `@noble/curves` | 2.5.1 (exact) | secp256k1 signing and key derivation | OSV.dev query 2026-12-20: no advisories; `npm audit`: 0 vulnerabilities |
+| `@noble/hashes` | 2.5.1 (exact) | keccak-256 for EIP-712 / addresses | OSV.dev query 2026-12-20: no advisories |
+
+Ed25519 and AES-256-GCM use Node's built-in `crypto`. Both noble packages are audited, dependency-free and
+widely used by Ethereum tooling.
+
+## Limitations & known risks
+
+- Only EVM chains can be paid today; Solana and Sui need NSR-36.
+- Prices are in USD-pegged tokens only (the gateway refuses volatile assets in quotes).
+- A created key can not be exported. Keep only a small balance, or import a key you also hold elsewhere.
+- "unconfirmed" spends (payment sent, no valid receipt) count against the caps until reconciled by hand with
+  the gateway's `GET /v1/p2p/pay/receipts`.
+- The wallet API needs a real dashboard login (a session cookie), also when "require login" is off.
+- Anyone with access to the 9Router data folder and the machine can spend within the caps; keep caps low.
+
+## Troubleshooting
+
+| Error code (HTTP 402 to the client) | Meaning / fix |
+|---|---|
+| `nexus_pay_disabled` | switch **Allow paid jobs** on |
+| `nexus_pay_not_pinned` | pin the gateway's quote key on the Network Wallet page |
+| `nexus_pay_untrusted_quote` | the quote is not signed by the pinned key: the gateway key changed or someone is in between; check with the operator before re-pinning |
+| `nexus_pay_budget` | price above the per-request cap, or the daily cap is used up |
+| `nexus_pay_passport_expired` | the end date passed; set a new one |
+| `nexus_pay_no_chain` | the gateway accepts none of your ticked chains |
+| `nexus_pay_bad_quote` | the gateway sent a malformed quote, or one for another model |
+
+## Test evidence
+
+`tests/unit/nexus-pay.test.js` (16 tests): gateway vectors for quote and receipt, tampered/foreign/expired
+quotes, passport rules, EIP-3009 signature recovery (low-S, v 27/28), wallet file modes and sealing, cap
+reservations, and a full round trip through the executor against a local fake gateway (pays once when pinned;
+pays nothing when unpinned or over the cap; free mode never sends the paid header). Run 2026-12-20: 46/46 with
+`nexus-p2p-provider.test.js`; full suite 5293 pass / 51 fail, all failures pre-existing (baseline 55).

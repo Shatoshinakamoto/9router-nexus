@@ -44,6 +44,7 @@ export default function AddApiKeyModal({ isOpen, provider, providerName, isCompa
     ollamaHostUrl: "",
     p2pGatewayUrl: "",
     p2pSelector: "",
+    p2pPayMode: "free",
   });
   const [azureData, setAzureData] = useState({
     azureEndpoint: "",
@@ -119,6 +120,9 @@ export default function AddApiKeyModal({ isOpen, provider, providerName, isCompa
       const data = {};
       if (formData.p2pGatewayUrl.trim()) data.baseUrl = formData.p2pGatewayUrl.trim();
       if (formData.p2pSelector.trim()) data.p2pSelector = formData.p2pSelector.trim();
+      // NSR-32: "paid" lets the executor answer the gateway's 402 quote from the Network Wallet,
+      // within its spending caps. Anything else stays free (the executor only honours the exact word).
+      if (formData.p2pPayMode === "paid") data.payMode = "paid";
       return data;
     }
     if (isAzure) {
@@ -354,11 +358,21 @@ export default function AddApiKeyModal({ isOpen, provider, providerName, isCompa
               onChange={(e) => setFormData({ ...formData, p2pSelector: e.target.value })}
               placeholder="tier=apex,engine=nexus-native,trust=trusted"
             />
+            <Select
+              label="Payment"
+              value={formData.p2pPayMode}
+              onChange={(e) => setFormData({ ...formData, p2pPayMode: e.target.value })}
+              options={[
+                { value: "free", label: "Free network only" },
+                { value: "paid", label: "Paid jobs from my Network Wallet (within its caps)" },
+              ]}
+            />
             <p className="text-xs text-text-muted">
               Leave the URL blank for a gateway on this machine. Remote gateways must use <code>https://</code>.
               Routing keys: <code>tier=NAME|NAME</code>, <code>engine=</code>auto, ollama, nexus, nexus-proxy, nexus-native, nexus-slice or mixed,
               <code> route=climb-up|climb-down</code>, <code>mode=climb|tiered</code>, <code>trust=public|trusted|private</code>, <code>distributed</code>.
               A model id can override them per request, e.g. <code>nexus-p2p/qwen2.5:7b#tier=apex</code>.
+              Paid jobs need a wallet, caps and a pinned gateway key on the <a className="underline" href="/dashboard/network-wallet">Network Wallet</a> page.
             </p>
           </>
         )}

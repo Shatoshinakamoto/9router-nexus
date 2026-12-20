@@ -13,9 +13,33 @@
  * gateway (fail closed, CWE-20); routing header values are rebuilt from allow-listed tokens
  * (CWE-113); plain http is refused for non-loopback gateways (CWE-319). The API key is sent
  * only as a Bearer header by DefaultExecutor's auth descriptor.
+ *
+ * Paid use (NSR-32): when the connection's payMode is "paid" the request carries "X-P2P-Pay: paid". If the gateway
+ * answers HTTP 402 with a signed quote, the executor pays it from the network wallet (src/lib/networkWallet.js) only
+ * when the quote verifies with the gateway key the person pinned, is for the model asked for, fits the person's
+ * spending rules and offers a chain they allowed; then it sends the same request once more with the x402
+ * PAYMENT-SIGNATURE header. Anything else gets a local 402 explaining why nothing was paid (fail closed, CWE-347).
+ * The paid retry runs with upstream retries off, so one payment is never sent twice.
  */
 import { DefaultExecutor } from "./default.js";
 import { resolveNexusP2pBaseUrl, resolveNexusP2pRequest, NexusP2pSelectorError } from "../services/nexusP2p.js";
+import {
+  NexusPayError, parsePaymentRequired, verifyGatewayQuote, verifyGatewayReceipt, chooseOption,
+  buildEvmExactPayment, encodePaymentHeader, chainOfNetwork,
+} from "../services/nexusPay.js";
+import * as networkWallet from "@/lib/networkWallet.js";
+
+const PAY_MODE_PAID = "paid";
+const NO_RETRY = { 429: { attempts: 0, delayMs: 0 }, 502: { attempts: 0, delayMs: 0 }, 503: { attempts: 0, delayMs: 0 }, 504: { attempts: 0, delayMs: 0 } };
+
+/** JSON error answered locally (never reaches the gateway). Fixed texts only (CWE-209). */
+function localError(status, code, message, body) {
+  const response = new Response(JSON.stringify({ error: { message, type: status === 402 ? "payment_required" : "invalid_request_error", code } }), {
+    status,
+    headers: { "Content-Type": "application/json" },
+  });
+  return { response, url: null, headers: {}, transformedBody: body };
+}
 
 export class NexusP2pExecutor extends DefaultExecutor {
   constructor() {
@@ -44,6 +68,11 @@ export class NexusP2pExecutor extends DefaultExecutor {
     // SECURITY: routing headers are set AFTER auth from parsed tokens only; they can not
     // overwrite Authorization because their names are fixed X-P2P-* keys.
     Object.assign(headers, resolveNexusP2pRequest(model, credentials).headers);
+    if (credentials?.providerSpecificData?.payMode === PAY_MODE_PAID) {
+      headers["X-P2P-Pay"] = "paid";
+      // Set only by payAndRetry below from a payload we built and signed ourselves.
+      if (credentials._nexusPaymentHeader) headers["PAYMENT-SIGNATURE"] = credentials._nexusPaymentHeader;
+    }
     return headers;
   }
 
@@ -64,7 +93,66 @@ export class NexusP2pExecutor extends DefaultExecutor {
       });
       return { response, url: null, headers: {}, transformedBody: args?.body };
     }
-    return super.execute(args);
+    const first = await super.execute(args);
+    if (args?.credentials?.providerSpecificData?.payMode !== PAY_MODE_PAID || first?.response?.status !== 402) return first;
+    try {
+      return await this.payAndRetry(args, first);
+    } catch (err) {
+      if (!(err instanceof NexusPayError) && !err?.code?.startsWith?.("nexus_pay_")) throw err;
+      args?.log?.warn?.("NEXUS-PAY", `not paid: ${err.code}`);
+      return localError(err.status || 402, err.code, err.message, args?.body);
+    }
+  }
+
+  /**
+   * Pay a 402 quote within the person's passport and resend once. Never pays an unpinned or unverified quote.
+   * @returns executor result of the paid request
+   */
+  async payAndRetry(args, first) {
+    const nowSec = Math.floor(Date.now() / 1000);
+    const { quote } = parsePaymentRequired(first.response.headers);
+    try { await first.response.body?.cancel?.(); } catch { /* the 402 body is not needed */ }
+    const baseUrl = resolveNexusP2pBaseUrl(args.credentials.providerSpecificData?.baseUrl);
+    verifyGatewayQuote(quote, networkWallet.pinnedKey(baseUrl), nowSec);
+    const { model: bareModel } = resolveNexusP2pRequest(args.model, args.credentials);
+    if (quote.model !== bareModel) throw new NexusPayError("nexus_pay_bad_quote", "The quote is for a different model. Nothing was paid.");
+    const priceMicro = quote.price_micro_usd + quote.fee_micro_usd;
+    const gateway = networkWallet.gatewayId(baseUrl);
+    const { reservationId, passport, secretKey } = await networkWallet.reserve({ priceMicro, quoteId: quote.quote_id, gateway, nowSec });
+    let header;
+    let chain;
+    try {
+      const picked = chooseOption(quote, passport.chains);
+      chain = picked.chain;
+      header = encodePaymentHeader(buildEvmExactPayment(picked.accept, quote, secretKey, nowSec));
+    } catch (err) {
+      await networkWallet.finishReservation(reservationId, "released");
+      throw err;
+    } finally {
+      secretKey.fill(0); // SECURITY: drop the key from memory as soon as it signed (CWE-316)
+    }
+    // SECURITY: one paid attempt only; retries would resend the same payment (CWE-837).
+    const paidExecutor = Object.create(this);
+    paidExecutor.config = { ...this.config, retry: NO_RETRY };
+    const second = await DefaultExecutor.prototype.execute.call(paidExecutor, {
+      ...args,
+      credentials: { ...args.credentials, _nexusPaymentHeader: header },
+    });
+    let receipt = null;
+    try {
+      const raw = second?.response?.headers?.get?.("x-p2p-pay-receipt");
+      if (raw && raw.length < 16384) receipt = JSON.parse(Buffer.from(raw, "base64").toString("utf8"));
+    } catch { receipt = null; }
+    const pinned = networkWallet.pinnedKey(baseUrl);
+    if (receipt && verifyGatewayReceipt(receipt, pinned) && receipt.quote_id === quote.quote_id) {
+      await networkWallet.finishReservation(reservationId, "paid", {
+        chain: chainOfNetwork(receipt.network) || chain, network: receipt.network, transaction: receipt.transaction, receiptId: receipt.receipt_id, receipt,
+      });
+    } else {
+      // A payment was sent but no valid receipt came back: keep it counted against the limits (conservative).
+      await networkWallet.finishReservation(reservationId, "unconfirmed", { chain });
+    }
+    return second;
   }
 }
 
