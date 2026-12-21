@@ -27,6 +27,7 @@ import {
   NexusPayError, parsePaymentRequired, verifyGatewayQuote, verifyGatewayReceipt, chooseOption,
   buildEvmExactPayment, encodePaymentHeader, chainOfNetwork,
 } from "../services/nexusPay.js";
+import { buildSolanaExactPayment, fetchLatestBlockhash } from "../services/nexusPaySolana.js";
 import * as networkWallet from "@/lib/networkWallet.js";
 
 const PAY_MODE_PAID = "paid";
@@ -126,7 +127,13 @@ export class NexusP2pExecutor extends DefaultExecutor {
     try {
       const picked = chooseOption(quote, passport.chains);
       chain = picked.chain;
-      header = encodePaymentHeader(buildEvmExactPayment(picked.accept, quote, secretKey, nowSec));
+      if (chain === "solana") {
+        // NSR-36: a Solana payment is a transaction; it needs a recent blockhash from the operator's RPC.
+        const blockhash = await fetchLatestBlockhash();
+        header = encodePaymentHeader(buildSolanaExactPayment(picked.accept, quote, secretKey, blockhash));
+      } else {
+        header = encodePaymentHeader(buildEvmExactPayment(picked.accept, quote, secretKey, nowSec));
+      }
     } catch (err) {
       await networkWallet.finishReservation(reservationId, "released");
       throw err;

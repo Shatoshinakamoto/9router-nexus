@@ -54,7 +54,17 @@ vectors; the tests fail if either side changes the format.
 Payment: the wallet holds one secp256k1 key, so its address is the same on every EVM chain (Ethereum, Base,
 Polygon, Arbitrum, Optimism, Avalanche, BNB Smart Chain, zkSync Era, Linea, Scroll, Kite). It pays the x402
 "exact" scheme with an EIP-3009 `TransferWithAuthorization` signed under the token's EIP-712 domain (name and
-version come from the quote's `extra`). Solana and Sui are listed by the gateway but not signed yet (NSR-36).
+version come from the quote's `extra`).
+
+Solana (NSR-36): the wallet also holds an Ed25519 key, derived from the same sealed secret with HKDF-SHA256
+(info `nexus-9router network wallet solana ed25519 v1`), so the Solana address is separate from the EVM key
+and shown on the page. It pays the x402 "exact" SVM scheme: 9Router builds a v0 transaction with exactly
+ComputeBudget limit (60,000 CU) and price (1 micro-lamport), a `TransferChecked` from its token account to the
+payee's associated token account, and a Memo carrying the quote id. The facilitator named in `extra.feePayer`
+pays the fee and adds its signature; 9Router signs only as token owner. The recent blockhash comes from
+`getLatestBlockhash` on `NEXUS_SOLANA_RPC_URL` (default `https://api.mainnet-beta.solana.com`; https only,
+plain http only on loopback, no credentials in the URL). Solana is off until you tick it in the allowed chains.
+Sui is quoted by the gateway but cannot be paid: x402 has no Sui scheme yet.
 
 ## How it is secure
 
@@ -67,6 +77,9 @@ version come from the quote's `extra`). Solana and Sui are listed by the gateway
 | Key theft from backups or cloud sync | key kept outside SQLite in `network-wallet.json`, sealed with AES-256-GCM under a random key in `network-wallet.key`, both mode 0600 | CWE-312, NIST SC-28 |
 | Key leak through the API or logs | no route returns the key; status returns the address only; key wiped from memory after signing; import field is a password field cleared after sending | CWE-200, CWE-316, CWE-532 |
 | Remote or cross-site use of the wallet API | `/api/network-wallet*` always needs a dashboard session; key create/import is loopback-only with an Origin check | NIST AC-3, CWE-352 |
+| Solana quote tricks (fee payer drains the wallet, wrong token program, extra instructions) | fee payer must differ from the wallet and never appears in an instruction; token program allow-listed (spl-token, token-2022); exactly four instructions; all eight keys distinct; amount, payee, mint and network come from the signed quote | CWE-345, CWE-20 |
+| One key reused across curves | Solana key derived by HKDF with its own label; seed wiped after signing | NIST SP 800-108, CWE-323 |
+| Blockhash fetch to arbitrary hosts | RPC URL from env only, https (loopback http), no credentials, 10 s timeout, 64 KiB answer cap | CWE-918, CWE-400 |
 | Pin fetch to arbitrary hosts | pinning reads `/v1/p2p/pay/quote-key` from the saved connection URL only (https or loopback), no redirects, 10 s timeout | CWE-918 |
 
 Writing this code does not by itself make the system compliant with any standard; that needs an assessment.
@@ -95,7 +108,9 @@ widely used by Ethereum tooling.
 
 ## Limitations & known risks
 
-- Only EVM chains can be paid today; Solana and Sui need NSR-36.
+- EVM chains and Solana can be paid; Sui waits for an x402 Sui scheme.
+- Solana: the payee's token account must already exist (9Router does not create it), and the public
+  mainnet RPC is rate-limited; set `NEXUS_SOLANA_RPC_URL` to your own endpoint for heavy use.
 - Prices are in USD-pegged tokens only (the gateway refuses volatile assets in quotes).
 - A created key can not be exported. Keep only a small balance, or import a key you also hold elsewhere.
 - "unconfirmed" spends (payment sent, no valid receipt) count against the caps until reconciled by hand with
@@ -122,3 +137,8 @@ quotes, passport rules, EIP-3009 signature recovery (low-S, v 27/28), wallet fil
 reservations, and a full round trip through the executor against a local fake gateway (pays once when pinned;
 pays nothing when unpinned or over the cap; free mode never sends the paid header). Run 2026-12-20: 46/46 with
 `nexus-p2p-provider.test.js`; full suite 5293 pass / 51 fail, all failures pre-existing (baseline 55).
+
+`tests/unit/nexus-pay-solana.test.js` (7 tests, 2026-12-21): the built transaction is byte-identical to one
+built with `@solana/web3.js` 1.x and `@solana/spl-token` 0.4 for the same inputs
+(`tests/fixtures/nexus-pay/solana-vector.json`); owner signature verifies; associated token address and HKDF
+address checks; bad fee payer, token program, mint and RPC URLs are refused.

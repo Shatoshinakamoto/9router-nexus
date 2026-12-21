@@ -41,7 +41,9 @@ export const CHAIN_NETWORKS = Object.freeze({
 });
 const NETWORK_CHAINS = Object.freeze(Object.fromEntries(Object.entries(CHAIN_NETWORKS).map(([c, n]) => [n, c])));
 /** Chains this wallet can sign for today (EVM family). Solana and Sui come with NSR-36. */
-export const WALLET_CHAINS = Object.freeze(Object.keys(CHAIN_NETWORKS).filter((c) => CHAIN_NETWORKS[c].startsWith("eip155:")));
+// NSR-36: Solana joins the EVM chains (nexusPaySolana.js). Sui waits for an x402 "exact" Sui scheme.
+export const WALLET_CHAINS = Object.freeze(Object.keys(CHAIN_NETWORKS).filter((c) => CHAIN_NETWORKS[c].startsWith("eip155:") || c === "solana"));
+const SOL_ADDR = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
 
 export class NexusPayError extends Error {
   /** @param {string} code machine code shown to clients; @param {string} message plain text, no secrets. */
@@ -167,7 +169,10 @@ export function chooseOption(quote, rankedChains) {
   for (const chain of rankedChains || []) {
     if (!WALLET_CHAINS.includes(chain)) continue;
     const accept = quote.accepts.find((a) => a?.network === CHAIN_NETWORKS[chain]);
-    if (accept && accept.scheme === "exact" && DEC.test(String(accept.amount)) && EVM_ADDR.test(accept.asset) && EVM_ADDR.test(accept.payTo)) {
+    const addrOk = chain === "solana"
+      ? SOL_ADDR.test(accept?.asset) && SOL_ADDR.test(accept?.payTo) && SOL_ADDR.test(accept?.extra?.feePayer)
+      : EVM_ADDR.test(accept?.asset) && EVM_ADDR.test(accept?.payTo);
+    if (accept && accept.scheme === "exact" && DEC.test(String(accept.amount)) && addrOk) {
       return { accept, chain };
     }
   }

@@ -1,0 +1,21 @@
+{
+  "note": "Test-only NSR-36 vector: wallet secret 0x36*32 (public test data, never a real key). transaction_b64 was produced byte-identically by @solana/web3.js 1.x + @solana/spl-token 0.4 (reference) and by open-sse/services/nexusPaySolana.js on 2026-12-21.",
+  "wallet_secret_hex": "3636363636363636363636363636363636363636363636363636363636363636",
+  "owner": "3RC5coyFjACYbw2Rd73nnCACqxuv5bdzYeutbhTWHssk",
+  "blockhash": "EETubP5AKHgjPAhzPAFcb8BAY1hMH639CWCFTqi3hq1k",
+  "accept": {
+    "scheme": "exact",
+    "network": "solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp",
+    "amount": "600",
+    "asset": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+    "payTo": "9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin",
+    "maxTimeoutSeconds": 120,
+    "extra": {
+      "feePayer": "2wmVCSfPxGPjrnMMn7rchp4uaeoTqN39mXFC2zhPdri9",
+      "tokenProgram": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+      "decimals": "6",
+      "memo": "q_00112233445566778899aabbccddeeff"
+    }
+  },
+  "transaction_b64": "AgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAqgdC4mrw906DXc6QctrZiV1D66E5vUPfb+NOx82BSKEpAv0mThQXG5JZVYPgm3x3Is5/1IVYckDxVMEHQwx4LgAIBBAgc41ntWgEuBPoUK5x1Ghxeh8/QoBYbnIX/0xt4zfzY9iPp1018EsWgWyTEoDnAxw2RqJjjN0PX5i3S5OxnGeIX4Z98rBAIU3bISb9fu3z75QNpaft3XXQt48eneJm+l1TQ65Z3rTWh5ztZ28CNc9A9335fUJqpys8tDtdaa0FQOgMGRm/lIRcy/+ytunLDm+e8jOW7xfcSayxDmzpAAAAABt324ddloZPZy+FGzut5rBy0he1fWzeROoz1hX7/AKnG+nrzvtutOj1l82qryXQxsbvkwtL24OR8pgIDRS9dYQVKU1qZKSEGTSTocWDaOHx8NbXdvJK7geQfqEBBBUSNxJrndgN4IFTxep3s6kO0ROug7bEsbx0xxuDkqEvwUusEBAAFAmDqAAAEAAkDAQAAAAAAAAAFBAIGAwEKDFgCAAAAAAAABgcAInFfMDAxMTIyMzM0NDU1NjY3Nzg4OTlhYWJiY2NkZGVlZmYA"
+}

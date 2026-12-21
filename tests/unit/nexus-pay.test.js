@@ -180,7 +180,7 @@ describe("network wallet store", () => {
     await expect(wallet.updatePassport({ maxPerRequestMicroUsd: -1 })).rejects.toThrow();
     await expect(wallet.updatePassport({ maxPerRequestMicroUsd: 2_000_000, maxPerDayMicroUsd: 1_000_000 })).rejects.toThrow();
     await expect(wallet.updatePassport({ chains: ["base", "base"] })).rejects.toThrow();
-    await expect(wallet.updatePassport({ chains: ["solana"] })).rejects.toThrow(); // not signable yet (NSR-36)
+    await expect(wallet.updatePassport({ chains: ["sui"] })).rejects.toThrow(); // not signable yet (NSR-36)
     await expect(wallet.pinGateway("https://gw.example", "abc")).rejects.toThrow();
   });
 
