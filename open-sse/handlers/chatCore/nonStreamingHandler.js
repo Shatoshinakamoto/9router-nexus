@@ -10,6 +10,7 @@ import { parseSSEToOpenAIResponse } from "./sseToJsonHandler.js";
 import { unwrapClineEnvelope } from "../../shared/clineEnvelope.js";
 import { buildRequestDetail, extractRequestConfig, extractUsageFromResponse, saveUsageStats, formatDoneLine } from "./requestDetail.js";
 import { appendRequestLog, saveRequestDetail } from "@/lib/usageDb.js";
+import { servedEngineOf } from "../../services/nexusP2p.js";
 import { decloakToolNames } from "../../utils/claudeCloaking.js";
 import { restoreToolNames } from "../../utils/opencodeFingerprint.js";
 import { ROLE, RESPONSES_ITEM } from "../../translator/schema/index.js";
@@ -238,7 +239,7 @@ export async function handleNonStreamingResponse(options) {
   return readNonStreamingResponse(options).finally(options.trackDone);
 }
 
-async function readNonStreamingResponse({ providerResponse, provider, model, sourceFormat, targetFormat, body, stream, translatedBody, finalBody, requestStartTime, connectionId, apiKey, clientRawRequest, onRequestSuccess, reqLogger, toolNameMap, customToolNames, appendLog, pxpipe, reqTag, log }) {
+async function readNonStreamingResponse({ providerResponse, provider, model, sourceFormat, targetFormat, body, stream, translatedBody, finalBody, requestStartTime, connectionId, apiKey, clientRawRequest, onRequestSuccess, reqLogger, toolNameMap, customToolNames, appendLog, pxpipe, network, reqTag, log }) {
   const contentType = providerResponse.headers.get("content-type") || "";
   let responseBody;
 
@@ -353,6 +354,8 @@ async function readNonStreamingResponse({ providerResponse, provider, model, sou
       finish_reason: translatedResponse?.choices?.[0]?.finish_reason || "unknown"
     },
     pxpipe,
+    // NSR-3: add the engine kind the gateway named in the body (nexus-p2p answers only).
+    network: network ? { ...network, ...(servedEngineOf(responseBody) ? { engine: servedEngineOf(responseBody) } : {}) } : undefined,
     status: "success"
   }, { endpoint: clientRawRequest?.endpoint || null })).catch(err => {
     console.error("[RequestDetail] Failed to save:", err.message);

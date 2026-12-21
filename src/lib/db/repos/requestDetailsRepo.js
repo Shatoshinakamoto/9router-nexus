@@ -116,6 +116,8 @@ async function flushToDatabase() {
             providerResponse: truncateField(item.providerResponse, config.maxJsonSize),
             response: truncateField(item.response, config.maxJsonSize),
             pxpipe: item.pxpipe || undefined,
+            // NSR-3: nexus-p2p "served by" facts, allow-listed in open-sse/services/nexusP2p.js.
+            network: item.network || undefined,
           };
 
           db.run(

@@ -10,6 +10,8 @@ import { isOpenAICompatibleProvider, isAnthropicCompatibleProvider, AI_PROVIDERS
 import Select from "@/shared/components/Select";
 import AzureDeploymentPoolFields from "@/shared/components/AzureDeploymentPoolFields";
 import { getAzureDeploymentPool, parseAzureDeploymentNames } from "open-sse/providers/azureDeployment.js";
+// NSR-2: the same parsers the nexus-p2p executor uses, so a bad URL or selector is caught before saving.
+import { parseSelector, resolveNexusP2pBaseUrl } from "open-sse/services/nexusP2p.js";
 
 export default function EditConnectionModal({ isOpen, connection, proxyPools, onSave, onClose, onReconnect }) {
   const [formData, setFormData] = useState({
@@ -27,6 +29,8 @@ export default function EditConnectionModal({ isOpen, connection, proxyPools, on
   });
   const azurePool = parseAzureDeploymentNames(azureData.deploymentNames);
   const [cloudflareData, setCloudflareData] = useState({ accountId: "" });
+  const [nexusData, setNexusData] = useState({ baseUrl: "", p2pSelector: "", payMode: "free" });
+  const [nexusError, setNexusError] = useState("");
   const [awsData, setAwsData] = useState({ profile: "", region: "", accessKeyId: "", sessionToken: "" });
   const [clearAwsSessionToken, setClearAwsSessionToken] = useState(false);
   const [region, setRegion] = useState("");
@@ -53,6 +57,11 @@ export default function EditConnectionModal({ isOpen, connection, proxyPools, on
           deploymentNames: getAzureDeploymentPool(connection.providerSpecificData).join(", "),
           organization: connection.providerSpecificData.organization || "",
         });
+      }
+      if (connection.provider === "nexus-p2p") {
+        const psd = connection.providerSpecificData || {};
+        setNexusData({ baseUrl: psd.baseUrl || "", p2pSelector: psd.p2pSelector || "", payMode: psd.payMode === "paid" ? "paid" : "free" });
+        setNexusError("");
       }
       if (connection.provider === "cloudflare-ai" && connection.providerSpecificData) {
         setCloudflareData({ accountId: connection.providerSpecificData.accountId || "" });
@@ -81,6 +90,19 @@ export default function EditConnectionModal({ isOpen, connection, proxyPools, on
   const isOAuth = connection?.authType === "oauth";
   const isAzure = connection?.provider === "azure";
   const isCloudflareAi = connection?.provider === "cloudflare-ai";
+  const isNexusP2p = connection?.provider === "nexus-p2p";
+  /**
+   * nexus-p2p settings to save. Empty strings clear a saved value (the PUT route merges keys).
+   * @throws {Error} with a user-facing message when the URL or routing defaults are refused.
+   */
+  const buildNexusSpecificData = () => {
+    const baseUrl = nexusData.baseUrl.trim();
+    const p2pSelector = nexusData.p2pSelector.trim();
+    // SECURITY: same validation as the executor (https unless loopback, allow-listed selector keys; CWE-20/918).
+    resolveNexusP2pBaseUrl(baseUrl);
+    if (p2pSelector) parseSelector(p2pSelector);
+    return { baseUrl, p2pSelector, payMode: nexusData.payMode === "paid" ? "paid" : "free" };
+  };
   const usesAwsCredentialForm = AI_PROVIDERS?.[connection?.provider]?.credentialForm === "aws";
   const isCompatible = connection
     ? (isOpenAICompatibleProvider(connection.provider) || isAnthropicCompatibleProvider(connection.provider))
@@ -145,6 +167,16 @@ export default function EditConnectionModal({ isOpen, connection, proxyPools, on
 
   const handleSubmit = async () => {
     if (!connection) return;
+    let nexusSpecificData = null;
+    if (isNexusP2p) {
+      try {
+        nexusSpecificData = buildNexusSpecificData();
+        setNexusError("");
+      } catch (err) {
+        setNexusError(err.message || "Invalid network settings");
+        return;
+      }
+    }
     setSaving(true);
     try {
       const updates = {
@@ -166,6 +198,7 @@ export default function EditConnectionModal({ isOpen, connection, proxyPools, on
                 apiKey: formData.apiKey,
                 ...(isAzure ? { providerSpecificData: azureData } : {}),
                 ...(isCloudflareAi ? { providerSpecificData: cloudflareData } : {}),
+                ...(isNexusP2p ? { providerSpecificData: { ...connection.providerSpecificData, baseUrl: nexusData.baseUrl.trim() } } : {}),
                 ...(usesAwsCredentialForm ? { providerSpecificData: buildAwsSpecificData() } : {}),
                 ...(providerRegions ? { providerSpecificData: buildRegionSpecificData() } : {}),
               }),
@@ -202,6 +235,9 @@ export default function EditConnectionModal({ isOpen, connection, proxyPools, on
       if (isCloudflareAi) {
         updates.providerSpecificData = { accountId: cloudflareData.accountId };
       }
+      if (isNexusP2p && nexusSpecificData) {
+        updates.providerSpecificData = nexusSpecificData;
+      }
       if (usesAwsCredentialForm) {
         updates.providerSpecificData = buildAwsSpecificData();
       }
@@ -232,6 +268,32 @@ export default function EditConnectionModal({ isOpen, connection, proxyPools, on
             <p className="text-sm text-text-muted mb-1">Email</p>
             <p className="font-medium">{connection.email}</p>
           </div>
+        )}
+        {isNexusP2p && (
+          <>
+            <Input
+              label="Gateway URL"
+              value={nexusData.baseUrl}
+              onChange={(e) => setNexusData({ ...nexusData, baseUrl: e.target.value })}
+              placeholder="http://127.0.0.1:8080"
+            />
+            <Input
+              label="Routing defaults (optional)"
+              value={nexusData.p2pSelector}
+              onChange={(e) => setNexusData({ ...nexusData, p2pSelector: e.target.value })}
+              placeholder="tier=apex,engine=nexus-native,trust=trusted"
+              error={nexusError || undefined}
+            />
+            <Select
+              label="Payment"
+              value={nexusData.payMode}
+              onChange={(e) => setNexusData({ ...nexusData, payMode: e.target.value })}
+              options={[
+                { value: "free", label: "Free network only" },
+                { value: "paid", label: "Paid jobs from my Network Wallet (within its caps)" },
+              ]}
+            />
+          </>
         )}
         <Input
           label="Priority"

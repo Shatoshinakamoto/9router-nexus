@@ -438,6 +438,41 @@ export default function RequestDetailsTab() {
               </div>
             )}
 
+            {selectedDetail.network && (
+              <div className="rounded-lg border border-black/5 dark:border-white/5 p-4">
+                <div className="flex items-center gap-2 mb-2">
+                  <span className="material-symbols-outlined text-[18px] text-text-muted">hub</span>
+                  <span className="font-semibold text-sm text-text-main">NEXUS network</span>
+                  {selectedDetail.network.paid && (
+                    <span className={cn(
+                      "text-xs px-2 py-0.5 rounded",
+                      selectedDetail.network.paid.status === "paid"
+                        ? "bg-green-500/15 text-green-600"
+                        : "bg-amber-500/15 text-amber-600"
+                    )}>
+                      {selectedDetail.network.paid.status === "paid" ? "Paid" : "Payment unconfirmed"}
+                    </span>
+                  )}
+                </div>
+                <div className="grid grid-cols-2 gap-2 text-sm sm:grid-cols-4">
+                  {[
+                    ["Job", selectedDetail.network.jobId],
+                    ["Served model", selectedDetail.network.comboModel],
+                    ["Engine", selectedDetail.network.engine],
+                    ["Combo", selectedDetail.network.combo],
+                    ["Cost (USD)", selectedDetail.network.paid ? (Number(selectedDetail.network.paid.microUsd || 0) / 1e6).toFixed(4) : null],
+                    ["Chain", selectedDetail.network.paid?.chain],
+                    ["Receipt", selectedDetail.network.paid?.receiptId],
+                  ].filter(([, v]) => v).map(([label, v]) => (
+                    <div key={label}>
+                      <span className="text-text-muted block text-xs">{label}</span>
+                      <span className="font-mono break-all">{String(v)}</span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
             <div className="space-y-4">
               <CollapsibleSection title="1. Client Request (Input)" defaultOpen={true} icon="input">
                 <pre className="max-h-[300px] max-w-full overflow-auto rounded-lg border border-black/5 bg-black/5 p-3 font-mono text-xs text-text-main dark:border-white/5 dark:bg-white/5 sm:p-4">

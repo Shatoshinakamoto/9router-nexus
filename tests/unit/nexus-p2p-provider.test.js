@@ -14,6 +14,9 @@ import {
   resolveNexusP2pBaseUrl,
   splitModelSelector,
   NexusP2pSelectorError,
+  networkInfoFromHeaders,
+  servedEngineOf,
+  normalizeNexusP2pModels,
 } from "open-sse/services/nexusP2p.js";
 import { getExecutor } from "open-sse/executors/index.js";
 import { PROVIDERS } from "open-sse/config/providers.js";
@@ -125,7 +128,7 @@ describe("nexus-p2p executor (real HTTP round trip)", () => {
       req.on("data", (c) => (body += c));
       req.on("end", () => {
         seen.push({ url: req.url, headers: req.headers, body: JSON.parse(body || "{}") });
-        res.writeHead(200, { "Content-Type": "application/json" });
+        res.writeHead(200, { "Content-Type": "application/json", "X-P2P-Job-Id": "job_abc123", "X-P2P-Combo-Model": "bad value\twith tab" });
         res.end(JSON.stringify({ id: "x", object: "chat.completion", model: "qwen2.5:7b", choices: [{ index: 0, message: { role: "assistant", content: "ok" }, finish_reason: "stop" }], served_model_engine: "nexus-native" }));
       });
     });
@@ -160,6 +163,17 @@ describe("nexus-p2p executor (real HTTP round trip)", () => {
     expect(got.headers["x-p2p-trust"]).toBe("trusted");
   });
 
+  it("keeps allow-listed served-by facts for the request log (NSR-3)", async () => {
+    const ex = getExecutor("nexus-p2p");
+    const result = await ex.execute({
+      model: "qwen2.5:7b", body: { model: "qwen2.5:7b", messages: [{ role: "user", content: "hi" }], stream: false }, stream: false,
+      credentials: { apiKey: "k", providerSpecificData: { baseUrl: base } },
+    });
+    // The hostile combo-model value (control character) is dropped, the job id is kept.
+    expect(result.network).toEqual({ jobId: "job_abc123" });
+    expect(servedEngineOf(await result.response.json())).toBe("nexus-native");
+  });
+
   it("answers a bad selector locally with 400 and sends nothing upstream", async () => {
     seen = [];
     const ex = getExecutor("nexus-p2p");
@@ -182,5 +196,44 @@ describe("nexus-p2p executor (real HTTP round trip)", () => {
       credentials: { apiKey: "k", providerSpecificData: { baseUrl: "http://203.0.113.9:8080" } },
     });
     expect(response.status).toBe(400);
+  });
+});
+
+describe("nexus-p2p served-by facts (NSR-3)", () => {
+  it("drops values that could inject log lines or are too long", () => {
+    const h = new Headers({ "x-p2p-job-id": "a".repeat(129), "x-p2p-combo": "fast", "x-p2p-combo-model": "x;rm -rf" });
+    expect(networkInfoFromHeaders(h)).toEqual({ combo: "fast" });
+    expect(networkInfoFromHeaders(new Headers())).toBe(null);
+    expect(networkInfoFromHeaders(undefined, { paid: { status: "paid" } })).toEqual({ paid: { status: "paid" } });
+    expect(servedEngineOf({ served_model_engine: "<script>" })).toBe(undefined);
+    expect(servedEngineOf(null)).toBe(undefined);
+  });
+});
+
+describe("nexus-p2p virtual models (NSR-5)", () => {
+  it("offers a row per tier and route rows, all with valid selectors", () => {
+    const rows = normalizeNexusP2pModels({ data: [
+      { id: "qwen2.5:7b", p2p: { clusters: ["edge", "apex"], engines: ["ollama"] } },
+      { id: "nomic-embed", p2p: { clusters: ["edge"], embeddings: true } },
+      { id: "bad\nname", p2p: { clusters: ["x"] } },
+      { id: "m2", p2p: { clusters: ["bad tier!"] } },
+    ] });
+    const ids = rows.map((r) => r.id);
+    expect(ids).toContain("qwen2.5:7b#tier=edge");
+    expect(ids).toContain("qwen2.5:7b#tier=apex");
+    expect(ids).toContain("combo:auto#route=climb-up");
+    expect(ids).toContain("combo:auto#distributed");
+    expect(ids.some((i) => i.startsWith("nomic-embed#"))).toBe(false); // embeddings have no tier routing
+    expect(ids.some((i) => i.startsWith("m2#"))).toBe(false);          // refused tier name never becomes a row
+    for (const id of ids.filter((i) => i.includes("#"))) {
+      const { selector } = splitModelSelector(id);
+      expect(() => parseSelector(selector)).not.toThrow();
+    }
+  });
+
+  it("caps the number of extra rows", () => {
+    const data = Array.from({ length: 500 }, (_, i) => ({ id: `m${i}`, p2p: { clusters: ["a", "b"] } }));
+    const virtual = normalizeNexusP2pModels({ data }).filter((r) => r.virtual);
+    expect(virtual.length).toBe(300);
   });
 });
