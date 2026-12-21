@@ -25,6 +25,7 @@ import path from "node:path";
 import crypto from "node:crypto";
 import { getDataDir } from "@/lib/dataDir.js";
 import { evmAddress, utcDay, WALLET_CHAINS, checkPassport } from "open-sse/services/nexusPay.js";
+import { solanaAddress } from "open-sse/services/nexusPaySolana.js";
 
 const WALLET_FILE = "network-wallet.json";
 const KEY_FILE = "network-wallet.key";
@@ -114,12 +115,20 @@ function spentToday(w, nowSec) {
   return w.spends.filter((s) => s.day === day && s.status !== "released").reduce((n, s) => n + (s.micro || 0), 0);
 }
 
+function walletSolanaAddress(wallet) {
+  if (wallet.solanaAddress) return wallet.solanaAddress;
+  const sk = unseal(wallet.sealed);
+  try { return solanaAddress(sk); } finally { sk.fill(0); }
+}
+
 /** Public view: never the secret key. */
 export function status(nowSec = Math.floor(Date.now() / 1000)) {
   const w = load();
   return {
     address: w.wallet?.address || null,
     chainFamily: w.wallet ? "evm" : null,
+    // NSR-36: the Solana address comes from the same secret through HKDF (a separate Ed25519 key); public data.
+    solanaAddress: w.wallet ? walletSolanaAddress(w.wallet) : null,
     passport: w.passport,
     walletChains: WALLET_CHAINS,
     pins: w.pins,
@@ -147,7 +156,7 @@ export function createOrImport(secretHex) {
     } catch {
       throw new Error("That is not a valid spending key.");
     }
-    w.wallet = { family: "evm", address, sealed: seal(Buffer.from(sk)), createdAt: Math.floor(Date.now() / 1000) };
+    w.wallet = { family: "evm", address, solanaAddress: solanaAddress(sk), sealed: seal(Buffer.from(sk)), createdAt: Math.floor(Date.now() / 1000) };
     save(w);
     sk.fill(0);
     return { address };

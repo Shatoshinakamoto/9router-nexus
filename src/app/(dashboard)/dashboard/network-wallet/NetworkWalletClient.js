@@ -142,7 +142,7 @@ export default function NetworkWalletClient() {
     );
   }
 
-  const { passport, address, walletChains = [], pins = {}, spends = [], spentTodayMicroUsd = 0 } = state;
+  const { passport, address, solanaAddress, walletChains = [], pins = {}, spends = [], spentTodayMicroUsd = 0 } = state;
   const pinEntries = Object.entries(pins);
 
   return (
@@ -157,6 +157,12 @@ export default function NetworkWalletClient() {
               <span className="text-text-muted">Address (same on every EVM chain): </span>
               <code className="break-all">{address}</code>
             </div>
+            {solanaAddress ? (
+              <div className="text-sm">
+                <span className="text-text-muted">Solana address: </span>
+                <code className="break-all">{solanaAddress}</code>
+              </div>
+            ) : null}
             <p className="text-xs text-text-muted">
               Keep only a small balance here: this key signs payments without asking each time, within the caps below.
               The key is stored encrypted on this machine and can not be shown again.
