@@ -20,17 +20,30 @@
  * spending rules and offers a chain they allowed; then it sends the same request once more with the x402
  * PAYMENT-SIGNATURE header. Anything else gets a local 402 explaining why nothing was paid (fail closed, CWE-347).
  * The paid retry runs with upstream retries off, so one payment is never sent twice.
+ *
+ * Prepaid sessions (NSR-33d): with payMode "session" the executor pays one deposit (the amount the person set in
+ * Network Wallet) to open a session on the gateway, then sends jobs with "X-P2P-Pay: session" and the session id;
+ * the gateway draws each job from the balance without a chain payment. Each job carries
+ * "X-P2P-Budget: max=<per-request cap>", so the gateway refuses a job above the person's per-request limit. When
+ * the gateway says the session is used up, closed, expired or unknown, the executor closes it (best effort, so the
+ * unused part is recorded for a refund), opens a new one within the caps and sends the job once more.
  */
 import { DefaultExecutor } from "./default.js";
 import { resolveNexusP2pBaseUrl, resolveNexusP2pRequest, NexusP2pSelectorError, networkInfoFromHeaders } from "../services/nexusP2p.js";
 import {
   NexusPayError, parsePaymentRequired, verifyGatewayQuote, verifyGatewayReceipt, chooseOption,
-  buildEvmExactPayment, encodePaymentHeader, chainOfNetwork,
+  buildEvmExactPayment, encodePaymentHeader, chainOfNetwork, checkDepositQuote,
 } from "../services/nexusPay.js";
+import { proxyAwareFetch } from "../utils/proxyFetch.js";
 import { buildSolanaExactPayment, fetchLatestBlockhash } from "../services/nexusPaySolana.js";
 import * as networkWallet from "@/lib/networkWallet.js";
 
 const PAY_MODE_PAID = "paid";
+const PAY_MODE_SESSION = "session";
+const SESSION_ID_RE = /^ps_[0-9a-f]{32}$/;
+// Gateway answers that mean "this session can not take the job": open a new one and try once more.
+const SESSION_ENDED_CODES = new Set(["session_exhausted", "session_unknown", "session_closed", "session_expired"]);
+const SESSION_OPEN_TIMEOUT_MS = 60_000;
 const NO_RETRY = { 429: { attempts: 0, delayMs: 0 }, 502: { attempts: 0, delayMs: 0 }, 503: { attempts: 0, delayMs: 0 }, 504: { attempts: 0, delayMs: 0 } };
 
 /** JSON error answered locally (never reaches the gateway). Fixed texts only (CWE-209). */
@@ -73,6 +86,13 @@ export class NexusP2pExecutor extends DefaultExecutor {
       headers["X-P2P-Pay"] = "paid";
       // Set only by payAndRetry below from a payload we built and signed ourselves.
       if (credentials._nexusPaymentHeader) headers["PAYMENT-SIGNATURE"] = credentials._nexusPaymentHeader;
+    } else if (credentials?.providerSpecificData?.payMode === PAY_MODE_SESSION && SESSION_ID_RE.test(String(credentials._nexusSessionId || ""))) {
+      // NSR-33d: set only by runInSession from a session id the wallet stored (allow-listed, CWE-113).
+      headers["X-P2P-Pay"] = "session";
+      headers["X-P2P-Pay-Session"] = credentials._nexusSessionId;
+      if (Number.isSafeInteger(credentials._nexusBudgetMax) && credentials._nexusBudgetMax > 0) {
+        headers["X-P2P-Budget"] = `max=${credentials._nexusBudgetMax}`;
+      }
     }
     return headers;
   }
@@ -93,6 +113,15 @@ export class NexusP2pExecutor extends DefaultExecutor {
         headers: { "Content-Type": "application/json" },
       });
       return { response, url: null, headers: {}, transformedBody: args?.body };
+    }
+    if (args?.credentials?.providerSpecificData?.payMode === PAY_MODE_SESSION) {
+      try {
+        return withNetworkInfo(await this.runInSession(args), args);
+      } catch (err) {
+        if (!(err instanceof NexusPayError) && !err?.code?.startsWith?.("nexus_pay_")) throw err;
+        args?.log?.warn?.("NEXUS-PAY", `session not used: ${err.code}`);
+        return localError(err.status || 402, err.code, err.message, args?.body);
+      }
     }
     const first = await super.execute(args);
     if (args?.credentials?.providerSpecificData?.payMode !== PAY_MODE_PAID || first?.response?.status !== 402) {
@@ -122,24 +151,7 @@ export class NexusP2pExecutor extends DefaultExecutor {
     const priceMicro = quote.price_micro_usd + quote.fee_micro_usd;
     const gateway = networkWallet.gatewayId(baseUrl);
     const { reservationId, passport, secretKey } = await networkWallet.reserve({ priceMicro, quoteId: quote.quote_id, gateway, nowSec });
-    let header;
-    let chain;
-    try {
-      const picked = chooseOption(quote, passport.chains);
-      chain = picked.chain;
-      if (chain === "solana") {
-        // NSR-36: a Solana payment is a transaction; it needs a recent blockhash from the operator's RPC.
-        const blockhash = await fetchLatestBlockhash();
-        header = encodePaymentHeader(buildSolanaExactPayment(picked.accept, quote, secretKey, blockhash));
-      } else {
-        header = encodePaymentHeader(buildEvmExactPayment(picked.accept, quote, secretKey, nowSec));
-      }
-    } catch (err) {
-      await networkWallet.finishReservation(reservationId, "released");
-      throw err;
-    } finally {
-      secretKey.fill(0); // SECURITY: drop the key from memory as soon as it signed (CWE-316)
-    }
+    const { header, chain } = await signReserved(quote, passport, secretKey, reservationId, nowSec);
     // SECURITY: one paid attempt only; retries would resend the same payment (CWE-837).
     const paidExecutor = Object.create(this);
     paidExecutor.config = { ...this.config, retry: NO_RETRY };
@@ -164,6 +176,153 @@ export class NexusP2pExecutor extends DefaultExecutor {
       await networkWallet.finishReservation(reservationId, "unconfirmed", { chain });
     }
     return second;
+  }
+
+  /**
+   * NSR-33d: send the job on the wallet's open session for this gateway; open one (one chain payment) when there is
+   * none, and once more when the gateway says the session can not take the job.
+   */
+  async runInSession(args) {
+    const baseUrl = resolveNexusP2pBaseUrl(args.credentials.providerSpecificData?.baseUrl);
+    const nowSec = Math.floor(Date.now() / 1000);
+    const st = networkWallet.status(nowSec);
+    const budgetMax = st.passport?.maxPerRequestMicroUsd || 0;
+    let sid = networkWallet.sessionFor(baseUrl, nowSec);
+    let opened = false;
+    if (!sid) {
+      sid = await this.openSession(args, baseUrl);
+      opened = true;
+    }
+    let res = await this.sessionJob(args, sid, budgetMax);
+    if (!opened && [402, 404, 409].includes(res?.response?.status)) {
+      const code = await errorCodeOf(res.response);
+      if (SESSION_ENDED_CODES.has(code)) {
+        try { await res.response.body?.cancel?.(); } catch { /* not needed */ }
+        if (code === "session_exhausted") await this.closeSession(args, baseUrl, sid);
+        await networkWallet.dropSession(baseUrl, sid);
+        sid = await this.openSession(args, baseUrl);
+        res = await this.sessionJob(args, sid, budgetMax);
+      }
+    }
+    const bal = Number(res?.response?.headers?.get?.("x-p2p-pay-session-balance"));
+    if (Number.isSafeInteger(bal)) await networkWallet.noteSessionBalance(baseUrl, sid, bal);
+    // The per-job draw is not reported (concurrent jobs share the balance, so a difference could be wrong);
+    // the balance the gateway signed off on after this job is exact.
+    if (res) res.paid = { status: "session", sessionId: sid, ...(Number.isSafeInteger(bal) ? { balanceMicroUsd: bal } : {}) };
+    return res;
+  }
+
+  /** One job on session sid (normal upstream retries: a failed job's draw is given back by the gateway). */
+  sessionJob(args, sid, budgetMax) {
+    return DefaultExecutor.prototype.execute.call(this, {
+      ...args,
+      credentials: { ...args.credentials, _nexusSessionId: sid, _nexusBudgetMax: budgetMax },
+    });
+  }
+
+  /** Headers for the gateway's own pay routes: the connection's auth, no routing or pay headers. */
+  payRouteHeaders(args, url) {
+    const creds = { ...args.credentials, providerSpecificData: { ...args.credentials.providerSpecificData, payMode: "free" } };
+    const h = DefaultExecutor.prototype.buildHeaders.call(this, creds, false, url, args.model, null);
+    for (const k of Object.keys(h)) if (/^x-p2p-/i.test(k)) delete h[k];
+    h["Content-Type"] = "application/json";
+    h.Accept = "application/json";
+    return h;
+  }
+
+  /**
+   * Open a prepaid session: ask for the deposit quote, check it (pinned key, exactly the person's deposit, no fee),
+   * reserve the deposit against the daily cap, pay it once, and store the session. @returns session id
+   * @throws {NexusPayError}
+   */
+  async openSession(args, baseUrl) {
+    const nowSec = Math.floor(Date.now() / 1000);
+    const deposit = networkWallet.status(nowSec).passport?.sessionDepositMicroUsd || 0;
+    if (!deposit) throw new NexusPayError("nexus_pay_session_off", "Prepaid sessions are switched off in Network Wallet (set a session deposit).");
+    const url = `${baseUrl}/v1/p2p/pay/sessions`;
+    const body = JSON.stringify({ deposit_micro_usd: deposit });
+    const post = (extra = {}) => proxyAwareFetch(url, {
+      method: "POST", headers: { ...this.payRouteHeaders(args, url), ...extra }, body,
+      redirect: "error", // SECURITY: a payment never follows a redirect to another host (CWE-601)
+      signal: AbortSignal.timeout(SESSION_OPEN_TIMEOUT_MS),
+    });
+    const first = await post();
+    if (first.status !== 402) {
+      try { await first.body?.cancel?.(); } catch { /* not needed */ }
+      throw new NexusPayError("nexus_pay_session_refused", "The gateway did not offer a session deposit quote. Nothing was paid.");
+    }
+    const { quote } = parsePaymentRequired(first.headers);
+    try { await first.body?.cancel?.(); } catch { /* not needed */ }
+    verifyGatewayQuote(quote, networkWallet.pinnedKey(baseUrl), nowSec);
+    checkDepositQuote(quote, deposit);
+    const gateway = networkWallet.gatewayId(baseUrl);
+    const { reservationId, passport, secretKey } = await networkWallet.reserve({ priceMicro: deposit, quoteId: quote.quote_id, gateway, nowSec, deposit: true });
+    const { header, chain } = await signReserved(quote, passport, secretKey, reservationId, nowSec);
+    let res;
+    let json = null;
+    try {
+      res = await post({ "PAYMENT-SIGNATURE": header }); // SECURITY: sent once, never retried (CWE-837)
+      if (res.status === 201) json = await res.json();
+      else await res.body?.cancel?.();
+    } catch {
+      json = null;
+    }
+    const receipt = json?.receipt;
+    const sess = json?.session;
+    if (receipt && verifyGatewayReceipt(receipt, networkWallet.pinnedKey(baseUrl)) && receipt.quote_id === quote.quote_id &&
+        receipt.status === "settled" && SESSION_ID_RE.test(String(sess?.session_id)) && sess.deposit_micro_usd === deposit) {
+      await networkWallet.finishReservation(reservationId, "paid", {
+        chain: chainOfNetwork(receipt.network) || chain, network: receipt.network, transaction: receipt.transaction, receiptId: receipt.receipt_id, receipt,
+      });
+      await networkWallet.saveSession(baseUrl, { id: sess.session_id, depositMicroUsd: deposit, expiresAt: Number(sess.expires_at), receiptId: receipt.receipt_id });
+      args?.log?.info?.("NEXUS-PAY", `session opened deposit=${deposit} chain=${chain}`);
+      return sess.session_id;
+    }
+    // A payment may have been sent but no valid session came back: keep it counted against the limits.
+    await networkWallet.finishReservation(reservationId, "unconfirmed", { chain });
+    throw new NexusPayError("nexus_pay_session_open_failed", "The session deposit was sent but the gateway did not confirm a session. It stays counted against your limits.", 502);
+  }
+
+  /** Close a session so the gateway records its unused balance for a refund. Best effort; never throws. */
+  async closeSession(args, baseUrl, sid) {
+    if (!SESSION_ID_RE.test(String(sid))) return;
+    const url = `${baseUrl}/v1/p2p/pay/sessions/${sid}/close`;
+    try {
+      const r = await proxyAwareFetch(url, { method: "POST", headers: this.payRouteHeaders(args, url), redirect: "error", signal: AbortSignal.timeout(15_000) });
+      await r.body?.cancel?.();
+    } catch { /* the gateway's expiry sweep closes it later */ }
+  }
+}
+
+/**
+ * Sign an x402 payment for quote on the first chain the passport ranks and the quote offers. Zeroes secretKey and
+ * releases the reservation if signing fails. @returns {{header: string, chain: string}}
+ */
+async function signReserved(quote, passport, secretKey, reservationId, nowSec) {
+  try {
+    const picked = chooseOption(quote, passport.chains);
+    if (picked.chain === "solana") {
+      // NSR-36: a Solana payment is a transaction; it needs a recent blockhash from the operator's RPC.
+      const blockhash = await fetchLatestBlockhash();
+      return { header: encodePaymentHeader(buildSolanaExactPayment(picked.accept, quote, secretKey, blockhash)), chain: picked.chain };
+    }
+    return { header: encodePaymentHeader(buildEvmExactPayment(picked.accept, quote, secretKey, nowSec)), chain: picked.chain };
+  } catch (err) {
+    await networkWallet.finishReservation(reservationId, "released");
+    throw err;
+  } finally {
+    secretKey.fill(0); // SECURITY: drop the key from memory as soon as it signed (CWE-316)
+  }
+}
+
+/** The gateway's error code from a JSON error answer ("" when there is none). Reads a clone; never throws. */
+async function errorCodeOf(response) {
+  try {
+    const j = await response.clone().json();
+    const c = j?.error?.code;
+    return typeof c === "string" && c.length <= 64 ? c : "";
+  } catch {
+    return "";
   }
 }
 

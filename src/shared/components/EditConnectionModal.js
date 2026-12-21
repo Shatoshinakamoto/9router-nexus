@@ -60,7 +60,7 @@ export default function EditConnectionModal({ isOpen, connection, proxyPools, on
       }
       if (connection.provider === "nexus-p2p") {
         const psd = connection.providerSpecificData || {};
-        setNexusData({ baseUrl: psd.baseUrl || "", p2pSelector: psd.p2pSelector || "", payMode: psd.payMode === "paid" ? "paid" : "free" });
+        setNexusData({ baseUrl: psd.baseUrl || "", p2pSelector: psd.p2pSelector || "", payMode: ["paid", "session"].includes(psd.payMode) ? psd.payMode : "free" });
         setNexusError("");
       }
       if (connection.provider === "cloudflare-ai" && connection.providerSpecificData) {
@@ -101,7 +101,7 @@ export default function EditConnectionModal({ isOpen, connection, proxyPools, on
     // SECURITY: same validation as the executor (https unless loopback, allow-listed selector keys; CWE-20/918).
     resolveNexusP2pBaseUrl(baseUrl);
     if (p2pSelector) parseSelector(p2pSelector);
-    return { baseUrl, p2pSelector, payMode: nexusData.payMode === "paid" ? "paid" : "free" };
+    return { baseUrl, p2pSelector, payMode: ["paid", "session"].includes(nexusData.payMode) ? nexusData.payMode : "free" };
   };
   const usesAwsCredentialForm = AI_PROVIDERS?.[connection?.provider]?.credentialForm === "aws";
   const isCompatible = connection
@@ -291,6 +291,7 @@ export default function EditConnectionModal({ isOpen, connection, proxyPools, on
               options={[
                 { value: "free", label: "Free network only" },
                 { value: "paid", label: "Paid jobs from my Network Wallet (within its caps)" },
+                { value: "session", label: "Prepaid session from my Network Wallet (one deposit, many jobs)" },
               ]}
             />
           </>

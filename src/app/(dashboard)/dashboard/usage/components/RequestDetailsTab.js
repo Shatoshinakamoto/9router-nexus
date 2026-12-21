@@ -448,9 +448,12 @@ export default function RequestDetailsTab() {
                       "text-xs px-2 py-0.5 rounded",
                       selectedDetail.network.paid.status === "paid"
                         ? "bg-green-500/15 text-green-600"
-                        : "bg-amber-500/15 text-amber-600"
+                        : selectedDetail.network.paid.status === "session"
+                          ? "bg-blue-500/15 text-blue-600"
+                          : "bg-amber-500/15 text-amber-600"
                     )}>
-                      {selectedDetail.network.paid.status === "paid" ? "Paid" : "Payment unconfirmed"}
+                      {selectedDetail.network.paid.status === "paid" ? "Paid"
+                        : selectedDetail.network.paid.status === "session" ? "Prepaid session" : "Payment unconfirmed"}
                     </span>
                   )}
                 </div>
@@ -460,7 +463,8 @@ export default function RequestDetailsTab() {
                     ["Served model", selectedDetail.network.comboModel],
                     ["Engine", selectedDetail.network.engine],
                     ["Combo", selectedDetail.network.combo],
-                    ["Cost (USD)", selectedDetail.network.paid ? (Number(selectedDetail.network.paid.microUsd || 0) / 1e6).toFixed(4) : null],
+                    ["Cost (USD)", selectedDetail.network.paid && selectedDetail.network.paid.status !== "session" ? (Number(selectedDetail.network.paid.microUsd || 0) / 1e6).toFixed(4) : null],
+                    ["Session balance (USD)", Number.isFinite(selectedDetail.network.paid?.balanceMicroUsd) ? (selectedDetail.network.paid.balanceMicroUsd / 1e6).toFixed(4) : null],
                     ["Chain", selectedDetail.network.paid?.chain],
                     ["Receipt", selectedDetail.network.paid?.receiptId],
                   ].filter(([, v]) => v).map(([label, v]) => (

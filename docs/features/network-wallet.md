@@ -66,6 +66,27 @@ pays the fee and adds its signature; 9Router signs only as token owner. The rece
 plain http only on loopback, no credentials in the URL). Solana is off until you tick it in the allowed chains.
 Sui is quoted by the gateway but cannot be paid: x402 has no Sui scheme yet.
 
+### Prepaid sessions (NSR-33d)
+
+Paying every job on chain costs a payment per request. A connection set to **Prepaid session** pays one
+deposit instead and draws many jobs from it:
+
+1. When the wallet holds no open session for the gateway, the executor sends
+   `POST /v1/p2p/pay/sessions {"deposit_micro_usd": N}` (N = the session deposit set on the page). The gateway
+   answers 402 with a signed quote. 9Router checks that it is signed by the pinned key and that it is a session
+   quote for exactly N (`model` `nexus-session`, no gateway fee), reserves N against the daily cap, pays it once
+   (EVM or Solana, as above) and expects 201 with the session and a signed `settled` receipt.
+2. Each job then goes out with `X-P2P-Pay: session`, `X-P2P-Pay-Session: ps_…` and
+   `X-P2P-Budget: max=<per-request cap>`. The gateway prices the job, refuses it when the price is above the
+   budget, and draws it from the balance (no chain payment). The answer carries `X-P2P-Pay-Session-Balance`,
+   which the wallet stores and Request details show.
+3. When the gateway answers `session_exhausted`, `session_unknown`, `session_closed` or `session_expired`, the
+   executor closes the old session (so its unused balance is recorded as `refund_due` on the gateway), forgets
+   it, opens a new one and sends the job once more. Sessions expire after 24 hours on the gateway; the wallet
+   stops using one a minute before.
+
+The pay routes get the connection's own auth header only; no routing or pay headers of the chat path.
+
 ## How it is secure
 
 | Threat | Control | Reference |
@@ -80,6 +101,9 @@ Sui is quoted by the gateway but cannot be paid: x402 has no Sui scheme yet.
 | Solana quote tricks (fee payer drains the wallet, wrong token program, extra instructions) | fee payer must differ from the wallet and never appears in an instruction; token program allow-listed (spl-token, token-2022); exactly four instructions; all eight keys distinct; amount, payee, mint and network come from the signed quote | CWE-345, CWE-20 |
 | One key reused across curves | Solana key derived by HKDF with its own label; seed wiped after signing | NIST SP 800-108, CWE-323 |
 | Blockhash fetch to arbitrary hosts | RPC URL from env only, https (loopback http), no credentials, 10 s timeout, 64 KiB answer cap | CWE-918, CWE-400 |
+| A session open spends more than the person chose | the deposit quote must be for exactly the saved deposit (0.01 to 10 USD, never above the daily cap), no fee; it is reserved against the daily cap like any payment and sent once, no redirects | CWE-770, CWE-837, CWE-601 |
+| A session job above the per-request cap | every session job carries `X-P2P-Budget: max=<per-request cap>`; the gateway refuses a job priced above it before drawing | NIST AC-6, CWE-770 |
+| Header injection through a stored session id | session ids are allow-listed (`ps_` + 32 hex) before they are stored or sent | CWE-113, CWE-20 |
 | Pin fetch to arbitrary hosts | pinning reads `/v1/p2p/pay/quote-key` from the saved connection URL only (https or loopback), no redirects, 10 s timeout | CWE-918 |
 
 Writing this code does not by itself make the system compliant with any standard; that needs an assessment.
@@ -95,6 +119,10 @@ Writing this code does not by itself make the system compliant with any standard
 5. Use the connection as usual, e.g. model `nexus-p2p/qwen2.5:7b`. Paid jobs show up under **Recent payments**.
 
 New connections can choose **Payment: Paid jobs from my Network Wallet** in the add dialog.
+
+Prepaid sessions: set **Session deposit (USD)** under Spending caps (for example 0.50), **Save caps**, and set
+the connection to **Prepaid session** (or choose it in the add/edit dialog). Open sessions and their balance
+are listed under **Gateways**. Set the deposit back to 0 to switch sessions off.
 
 ## Dependencies
 
@@ -115,6 +143,10 @@ widely used by Ethereum tooling.
 - A created key can not be exported. Keep only a small balance, or import a key you also hold elsewhere.
 - "unconfirmed" spends (payment sent, no valid receipt) count against the caps until reconciled by hand with
   the gateway's `GET /v1/p2p/pay/receipts`.
+- A session's unused balance is not paid back by 9Router: the gateway records a signed `refund_due` receipt
+  when the session closes or expires, and the operator pays it out. A session left open simply expires.
+- Session balances are shared by concurrent jobs, so Request details show the balance after the job, not
+  the cost of each job.
 - The wallet API needs a real dashboard login (a session cookie), also when "require login" is off.
 - Anyone with access to the 9Router data folder and the machine can spend within the caps; keep caps low.
 
@@ -128,7 +160,11 @@ widely used by Ethereum tooling.
 | `nexus_pay_budget` | price above the per-request cap, or the daily cap is used up |
 | `nexus_pay_passport_expired` | the end date passed; set a new one |
 | `nexus_pay_no_chain` | the gateway accepts none of your ticked chains |
-| `nexus_pay_bad_quote` | the gateway sent a malformed quote, or one for another model |
+| `nexus_pay_bad_quote` | the gateway sent a malformed quote, or one for another model or another deposit |
+| `nexus_pay_session_off` | the connection uses prepaid sessions but the session deposit is 0; set one |
+| `nexus_pay_session_refused` | the gateway did not offer a deposit quote (old gateway, or sessions not enabled there); nothing was paid |
+| `nexus_pay_session_open_failed` (502) | the deposit was sent but no valid session came back; it stays counted against the caps, check the gateway's receipts |
+| `budget_exceeded` (from the gateway) | the job's price is above your per-request cap |
 
 ## Test evidence
 
@@ -137,6 +173,12 @@ quotes, passport rules, EIP-3009 signature recovery (low-S, v 27/28), wallet fil
 reservations, and a full round trip through the executor against a local fake gateway (pays once when pinned;
 pays nothing when unpinned or over the cap; free mode never sends the paid header). Run 2026-12-20: 46/46 with
 `nexus-p2p-provider.test.js`; full suite 5293 pass / 51 fail, all failures pre-existing (baseline 55).
+
+`tests/unit/nexus-pay-session.test.js` (7 tests, NSR-33d): deposit quote rules, deposit vs. caps, deposit
+setting validation, and the executor against a fake gateway: one deposit for several jobs with
+`X-P2P-Budget`, close + reopen when used up, nothing paid when sessions are off, the gateway is unpinned or the
+quote is for another deposit. Run 2026-12-21: 64/64 across the four nexus test files; full suite 5311 pass /
+51 fail (baseline 5304 / 51, same failures).
 
 `tests/unit/nexus-pay-solana.test.js` (7 tests, 2026-12-21): the built transaction is byte-identical to one
 built with `@solana/web3.js` 1.x and `@solana/spl-token` 0.4 for the same inputs

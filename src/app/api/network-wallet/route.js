@@ -2,7 +2,7 @@
  * /api/network-wallet — status and spending rules of the 9Router network wallet (NSR-32).
  *
  * GET   -> address, spending rules (passport), pinned gateway keys, today's spend, recent spends. Never the key.
- * PATCH -> update spending rules: { enabled, maxPerRequestMicroUsd, maxPerDayMicroUsd, expiresAt, chains }.
+ * PATCH -> update spending rules: { enabled, maxPerRequestMicroUsd, maxPerDayMicroUsd, expiresAt, chains, sessionDepositMicroUsd }.
  *
  * Auth: dashboardGuard ALWAYS_PROTECTED (dashboard session required even when requireLogin is off).
  * Security: strict field allow-list (CWE-915), values validated in networkWallet.updatePassport (CWE-20),
@@ -13,7 +13,7 @@ import * as wallet from "@/lib/networkWallet.js";
 
 export const dynamic = "force-dynamic";
 const NO_STORE = { "Cache-Control": "no-store" };
-const PASSPORT_KEYS = new Set(["enabled", "maxPerRequestMicroUsd", "maxPerDayMicroUsd", "expiresAt", "chains"]);
+const PASSPORT_KEYS = new Set(["enabled", "maxPerRequestMicroUsd", "maxPerDayMicroUsd", "expiresAt", "chains", "sessionDepositMicroUsd"]);
 
 export async function GET() {
   try {

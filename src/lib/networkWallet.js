@@ -18,13 +18,15 @@
  *   - CWE-362: spend checks and reservations run under one in-process lock, so two parallel requests can not
  *     both pass the daily cap.
  *   - CWE-20: passport values and pins are allow-list validated.
+ *   - NSR-33d prepaid sessions: the open session per gateway (id, deposit, last balance, expiry) is kept here too;
+ *     a deposit is reserved against the daily cap like any payment, and session ids are allow-listed.
  * Dependencies: node:crypto, node:fs; @noble/curves 2.5.1 (secp256k1 key generation) via nexusPay.evmAddress.
  */
 import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
 import { getDataDir } from "@/lib/dataDir.js";
-import { evmAddress, utcDay, WALLET_CHAINS, checkPassport } from "open-sse/services/nexusPay.js";
+import { evmAddress, utcDay, WALLET_CHAINS, checkPassport, SESSION_DEPOSIT_MIN, SESSION_DEPOSIT_MAX } from "open-sse/services/nexusPay.js";
 import { solanaAddress } from "open-sse/services/nexusPaySolana.js";
 
 const WALLET_FILE = "network-wallet.json";
@@ -40,7 +42,10 @@ export const DEFAULT_PASSPORT = Object.freeze({
   maxPerDayMicroUsd: 1_000_000, // 1 USD
   expiresAt: 0,
   chains: ["base"],
+  // NSR-33d: prepaid session deposit (0 = sessions off). One chain payment covers many jobs on a gateway.
+  sessionDepositMicroUsd: 0,
 });
+const SESSION_ID = /^ps_[0-9a-f]{32}$/;
 
 let lock = Promise.resolve();
 /** Run fn while holding the wallet lock (serializes read-check-write; CWE-362). */
@@ -97,6 +102,7 @@ function load() {
   w.passport = { ...DEFAULT_PASSPORT, ...(w.passport || {}) };
   w.pins = w.pins || {};
   w.spends = Array.isArray(w.spends) ? w.spends : [];
+  w.sessions = w.sessions && typeof w.sessions === "object" ? w.sessions : {};
   return w;
 }
 
@@ -133,6 +139,7 @@ export function status(nowSec = Math.floor(Date.now() / 1000)) {
     walletChains: WALLET_CHAINS,
     pins: w.pins,
     spentTodayMicroUsd: spentToday(w, nowSec),
+    sessions: w.sessions,
     spends: w.spends.slice(-100).reverse(),
   };
 }
@@ -179,7 +186,7 @@ export function updatePassport(patch) {
     const w = load();
     const p = { ...w.passport };
     if ("enabled" in patch) p.enabled = patch.enabled === true;
-    for (const k of ["maxPerRequestMicroUsd", "maxPerDayMicroUsd", "expiresAt"]) {
+    for (const k of ["maxPerRequestMicroUsd", "maxPerDayMicroUsd", "expiresAt", "sessionDepositMicroUsd"]) {
       if (k in patch) {
         const v = Number(patch[k]);
         if (!Number.isSafeInteger(v) || v < 0 || (k !== "expiresAt" && v > MAX_MICRO)) throw new Error(`${k} must be a whole number in range`);
@@ -194,6 +201,11 @@ export function updatePassport(patch) {
       p.chains = patch.chains;
     }
     if (p.maxPerRequestMicroUsd > p.maxPerDayMicroUsd) throw new Error("The per-request limit can not be above the daily limit.");
+    // NSR-33d: a session deposit is 0 (off) or within the gateway's bounds, and never above the daily limit.
+    if (p.sessionDepositMicroUsd && (p.sessionDepositMicroUsd < SESSION_DEPOSIT_MIN || p.sessionDepositMicroUsd > SESSION_DEPOSIT_MAX)) {
+      throw new Error("A session deposit is between 0.01 and 10 USD (or 0 for off).");
+    }
+    if (p.sessionDepositMicroUsd > p.maxPerDayMicroUsd) throw new Error("The session deposit can not be above the daily limit.");
     if (p.enabled && !w.wallet) throw new Error("Create or import a wallet before switching paid use on.");
     w.passport = p;
     save(w);
@@ -234,14 +246,14 @@ export function pinnedKey(baseUrl) {
  * settleReservation or releaseReservation.
  * @throws {NexusPayError} from checkPassport, or Error when there is no wallet.
  */
-export function reserve({ priceMicro, quoteId, gateway, nowSec }) {
+export function reserve({ priceMicro, quoteId, gateway, nowSec, deposit = false }) {
   return withLock(() => {
     const w = load();
     if (!w.wallet) throw Object.assign(new Error("No network wallet. Create one in Network Wallet."), { code: "nexus_pay_no_wallet", status: 402 });
-    const refusal = checkPassport(w.passport, priceMicro, spentToday(w, nowSec), nowSec);
+    const refusal = checkPassport(w.passport, priceMicro, spentToday(w, nowSec), nowSec, { deposit });
     if (refusal) throw refusal;
     const reservationId = crypto.randomBytes(8).toString("hex");
-    w.spends.push({ id: reservationId, day: utcDay(nowSec), at: nowSec, micro: priceMicro, quoteId, gateway, status: "reserved" });
+    w.spends.push({ id: reservationId, day: utcDay(nowSec), at: nowSec, micro: priceMicro, quoteId, gateway, status: "reserved", ...(deposit ? { kind: "session_deposit" } : {}) });
     if (w.spends.length > MAX_SPENDS) w.spends = w.spends.slice(-MAX_SPENDS);
     save(w);
     return { reservationId, passport: w.passport, secretKey: unseal(w.wallet.sealed) };
@@ -260,5 +272,59 @@ export function finishReservation(reservationId, statusWord, extra = {}) {
     s.status = statusWord;
     for (const k of ["network", "chain", "transaction", "receiptId", "receipt"]) if (extra[k] !== undefined) s[k] = extra[k];
     save(w);
+  });
+}
+
+/**
+ * NSR-33d: the open prepaid session this wallet holds for a gateway, or "" (none, or about to expire).
+ * @param {string} baseUrl gateway base URL
+ */
+export function sessionFor(baseUrl, nowSec = Math.floor(Date.now() / 1000)) {
+  try {
+    const s = load().sessions[gatewayId(baseUrl)];
+    return s && SESSION_ID.test(String(s.id)) && s.expiresAt > nowSec + 60 ? s.id : "";
+  } catch {
+    return "";
+  }
+}
+
+/** Remember the session opened on a gateway (replaces any older one). Ids are allow-listed (CWE-20). */
+export function saveSession(baseUrl, { id, depositMicroUsd, expiresAt, receiptId }) {
+  return withLock(() => {
+    if (!SESSION_ID.test(String(id)) || !Number.isSafeInteger(depositMicroUsd) || !Number.isSafeInteger(expiresAt)) {
+      throw Object.assign(new Error("The gateway sent a malformed session."), { code: "nexus_pay_session_bad", status: 502 });
+    }
+    const w = load();
+    const gid = gatewayId(baseUrl);
+    if (!(gid in w.sessions) && Object.keys(w.sessions).length >= MAX_PINS) {
+      // Keep the store bounded: drop the session that expires first.
+      const oldest = Object.entries(w.sessions).sort((a, b) => (a[1].expiresAt || 0) - (b[1].expiresAt || 0))[0];
+      if (oldest) delete w.sessions[oldest[0]];
+    }
+    w.sessions[gid] = { id, depositMicroUsd, balanceMicroUsd: depositMicroUsd, expiresAt, receiptId: String(receiptId || "").slice(0, 64) };
+    save(w);
+  });
+}
+
+/** Note the balance the gateway reported after a job (X-P2P-Pay-Session-Balance). */
+export function noteSessionBalance(baseUrl, id, balanceMicroUsd) {
+  return withLock(() => {
+    const w = load();
+    const s = w.sessions[gatewayId(baseUrl)];
+    if (!s || s.id !== id || !Number.isSafeInteger(balanceMicroUsd) || balanceMicroUsd < 0) return;
+    s.balanceMicroUsd = balanceMicroUsd;
+    save(w);
+  });
+}
+
+/** Forget a gateway's session (it was closed, used up or is unknown there). */
+export function dropSession(baseUrl, id) {
+  return withLock(() => {
+    const w = load();
+    const gid = gatewayId(baseUrl);
+    if (w.sessions[gid] && (!id || w.sessions[gid].id === id)) {
+      delete w.sessions[gid];
+      save(w);
+    }
   });
 }
