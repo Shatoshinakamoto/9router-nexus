@@ -122,7 +122,7 @@ export default function AddApiKeyModal({ isOpen, provider, providerName, isCompa
       if (formData.p2pSelector.trim()) data.p2pSelector = formData.p2pSelector.trim();
       // NSR-32: "paid" lets the executor answer the gateway's 402 quote from the Network Wallet,
       // within its spending caps. Anything else stays free (the executor only honours the exact word).
-      if (formData.p2pPayMode === "paid") data.payMode = "paid";
+      if (formData.p2pPayMode === "paid" || formData.p2pPayMode === "session") data.payMode = formData.p2pPayMode;
       return data;
     }
     if (isAzure) {
@@ -365,6 +365,7 @@ export default function AddApiKeyModal({ isOpen, provider, providerName, isCompa
               options={[
                 { value: "free", label: "Free network only" },
                 { value: "paid", label: "Paid jobs from my Network Wallet (within its caps)" },
+                { value: "session", label: "Prepaid session from my Network Wallet (one deposit, many jobs)" },
               ]}
             />
             <p className="text-xs text-text-muted">

@@ -31,6 +31,11 @@ import { keccak_256 } from "@noble/hashes/sha3.js";
 export const QUOTE_PREFIX = "NEXUS-PAY-QUOTE-v1\u0000";
 export const RECEIPT_PREFIX = "NEXUS-PAY-RECEIPT-v1\u0000";
 export const QUOTE_EXTENSION = "nexus-quote";
+/** NSR-33d: the model name of a prepaid session deposit quote (gateway pay_session.go). */
+export const SESSION_MODEL = "nexus-session";
+/** Deposit bounds the gateway accepts (micro-USD): 0.01 .. 10 USD. */
+export const SESSION_DEPOSIT_MIN = 10_000;
+export const SESSION_DEPOSIT_MAX = 10_000_000;
 const MAX_HEADER_B64 = 64 * 1024;
 
 /** CAIP-2 network of each chain the gateway supports (gateway pay_quotes.go payChainNetworks). */
@@ -152,13 +157,32 @@ export function utcDay(nowSec) {
  * @param {number} priceMicro total quoted micro-USD (price + fee)
  * @param {number} spentTodayMicro already spent (or reserved) today
  */
-export function checkPassport(passport, priceMicro, spentTodayMicro, nowSec) {
+export function checkPassport(passport, priceMicro, spentTodayMicro, nowSec, { deposit = false } = {}) {
   if (!passport?.enabled) return new NexusPayError("nexus_pay_disabled", "Paid network use is switched off in Network Wallet.");
   if (passport.expiresAt && nowSec >= passport.expiresAt) return new NexusPayError("nexus_pay_passport_expired", "Your spending permission in Network Wallet has expired.");
   if (!Number.isSafeInteger(priceMicro) || priceMicro <= 0) return new NexusPayError("nexus_pay_bad_quote", "The gateway sent a malformed payment quote.");
-  if (priceMicro > (passport.maxPerRequestMicroUsd || 0)) return new NexusPayError("nexus_pay_budget", "This request costs more than your per-request limit. Nothing was paid.");
+  if (deposit) {
+    // NSR-33d: a session deposit is exactly the amount the person chose; the per-request cap applies to each job
+    // drawn from it instead (sent to the gateway as X-P2P-Budget). The deposit counts fully against the day cap.
+    if (!passport.sessionDepositMicroUsd) return new NexusPayError("nexus_pay_session_off", "Prepaid sessions are switched off in Network Wallet (set a session deposit).");
+    if (priceMicro !== passport.sessionDepositMicroUsd) return new NexusPayError("nexus_pay_bad_quote", "The session quote is not for the deposit you chose. Nothing was paid.");
+  } else if (priceMicro > (passport.maxPerRequestMicroUsd || 0)) {
+    return new NexusPayError("nexus_pay_budget", "This request costs more than your per-request limit. Nothing was paid.");
+  }
   if (spentTodayMicro + priceMicro > (passport.maxPerDayMicroUsd || 0)) return new NexusPayError("nexus_pay_budget", "Your daily spending limit is reached. Nothing was paid.");
   return null;
+}
+
+/**
+ * NSR-33d: check that a verified quote is a session deposit for exactly depositMicro (no gateway fee, the job
+ * fields the gateway binds a deposit to). @throws {NexusPayError}
+ */
+export function checkDepositQuote(q, depositMicro) {
+  if (q?.model !== SESSION_MODEL || q.price_micro_usd !== depositMicro || q.fee_micro_usd !== 0 ||
+      q.max_prompt_tokens !== 0 || q.max_completion_tokens !== depositMicro) {
+    throw new NexusPayError("nexus_pay_bad_quote", "The session quote is not for the deposit you chose. Nothing was paid.");
+  }
+  return q;
 }
 
 /**

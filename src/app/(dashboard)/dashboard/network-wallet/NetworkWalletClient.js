@@ -67,6 +67,7 @@ export default function NetworkWalletClient() {
       perDay: toUsd(data.passport.maxPerDayMicroUsd),
       expires: dateText(data.passport.expiresAt),
       chains: data.passport.chains || [],
+      deposit: toUsd(data.passport.sessionDepositMicroUsd || 0),
     });
     setConnections(conns);
   }, []);
@@ -112,14 +113,16 @@ export default function NetworkWalletClient() {
   const saveCaps = () => {
     const perRequest = toMicro(caps.perRequest);
     const perDay = toMicro(caps.perDay);
-    if (perRequest === null || perDay === null) return setError("Caps must be dollar amounts like 0.05.");
+    // NSR-33d: blank or 0 switches prepaid sessions off.
+    const deposit = caps.deposit ? toMicro(caps.deposit) : 0;
+    if (perRequest === null || perDay === null || deposit === null) return setError("Caps must be dollar amounts like 0.05.");
     let expiresAt = 0;
     if (caps.expires) {
       const t = Date.parse(`${caps.expires}T23:59:59Z`);
       if (!Number.isFinite(t)) return setError("Pick a valid expiry date.");
       expiresAt = Math.floor(t / 1000);
     }
-    return patchPassport({ maxPerRequestMicroUsd: perRequest, maxPerDayMicroUsd: perDay, expiresAt, chains: caps.chains }, "Spending caps saved.");
+    return patchPassport({ maxPerRequestMicroUsd: perRequest, maxPerDayMicroUsd: perDay, expiresAt, chains: caps.chains, sessionDepositMicroUsd: deposit }, "Spending caps saved.");
   };
 
   const toggleChain = (chain) =>
@@ -127,7 +130,9 @@ export default function NetworkWalletClient() {
 
   const setPayMode = (conn, payMode) =>
     run(() => api(`/api/providers/${encodeURIComponent(conn.id)}`, { method: "PUT", body: JSON.stringify({ providerSpecificData: { payMode } }) }),
-      payMode === "paid" ? `${conn.name || "Connection"} now pays for jobs within your caps.` : `${conn.name || "Connection"} uses the free network only.`);
+      payMode === "paid" ? `${conn.name || "Connection"} now pays for jobs within your caps.`
+        : payMode === "session" ? `${conn.name || "Connection"} now uses prepaid sessions within your caps.`
+          : `${conn.name || "Connection"} uses the free network only.`);
 
   const pinConnection = (conn) =>
     run(() => api("/api/network-wallet/pin", { method: "POST", body: JSON.stringify({ connectionId: conn.id }) }), "Gateway quote key pinned.");
@@ -142,8 +147,9 @@ export default function NetworkWalletClient() {
     );
   }
 
-  const { passport, address, solanaAddress, walletChains = [], pins = {}, spends = [], spentTodayMicroUsd = 0 } = state;
+  const { passport, address, solanaAddress, walletChains = [], pins = {}, spends = [], spentTodayMicroUsd = 0, sessions = {} } = state;
   const pinEntries = Object.entries(pins);
+  const sessionEntries = Object.entries(sessions);
 
   return (
     <div className="flex flex-col gap-6">
@@ -202,11 +208,16 @@ export default function NetworkWalletClient() {
             label="Allow paid jobs"
             description="When off, every paid request is refused before anything is signed."
           />
-          <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+          <div className="grid grid-cols-1 gap-3 md:grid-cols-4">
             <Input label="Max per request (USD)" value={caps.perRequest} onChange={(e) => setCaps({ ...caps, perRequest: e.target.value })} />
             <Input label="Max per day (USD)" value={caps.perDay} onChange={(e) => setCaps({ ...caps, perDay: e.target.value })} />
             <Input label="Stop paying after (optional)" type="date" value={caps.expires} onChange={(e) => setCaps({ ...caps, expires: e.target.value })} />
+            <Input label="Session deposit (USD, 0 = off)" value={caps.deposit} onChange={(e) => setCaps({ ...caps, deposit: e.target.value })} />
           </div>
+          <p className="text-xs text-text-muted">
+            A prepaid session pays this deposit once and draws many jobs from it (between $0.01 and $10, counted against
+            the daily limit). Unused balance is recorded for a refund when the session is closed or expires.
+          </p>
           <div>
             <div className="mb-2 text-sm font-medium">Chains this wallet may pay on</div>
             <div className="flex flex-wrap gap-3">
@@ -217,7 +228,7 @@ export default function NetworkWalletClient() {
                 </label>
               ))}
             </div>
-            <p className="mt-1 text-xs text-text-muted">Solana and Sui payments are not built yet. Order matters: the first allowed chain the gateway accepts is used.</p>
+            <p className="mt-1 text-xs text-text-muted">Sui has no x402 payment scheme, so it is never paid on. Order matters: the first allowed chain the gateway accepts is used.</p>
           </div>
           <div>
             <Button icon="save" disabled={busy} onClick={saveCaps}>Save caps</Button>
@@ -238,17 +249,28 @@ export default function NetworkWalletClient() {
               </div>
               <Select
                 label="Payment"
-                value={conn.providerSpecificData?.payMode === "paid" ? "paid" : "free"}
+                value={["paid", "session"].includes(conn.providerSpecificData?.payMode) ? conn.providerSpecificData.payMode : "free"}
                 disabled={busy}
                 onChange={(e) => setPayMode(conn, e.target.value)}
                 options={[
                   { value: "free", label: "Free only" },
                   { value: "paid", label: "Paid allowed" },
+                  { value: "session", label: "Prepaid session" },
                 ]}
               />
               <Button variant="secondary" size="sm" icon="push_pin" disabled={busy} onClick={() => pinConnection(conn)}>Pin quote key</Button>
             </div>
           ))}
+          {sessionEntries.length > 0 && (
+            <div className="mt-2">
+              <div className="mb-1 text-sm font-medium">Open prepaid sessions</div>
+              {sessionEntries.map(([gateway, sess]) => (
+                <div key={gateway} className="py-1 text-xs">
+                  <span className="break-all"><code>{gateway}</code>: ${toUsd(sess.balanceMicroUsd ?? sess.depositMicroUsd)} left of ${toUsd(sess.depositMicroUsd)}, until {dateText(sess.expiresAt)}</span>
+                </div>
+              ))}
+            </div>
+          )}
           {pinEntries.length > 0 && (
             <div className="mt-2">
               <div className="mb-1 text-sm font-medium">Pinned gateway keys</div>
