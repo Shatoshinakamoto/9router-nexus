@@ -32,6 +32,10 @@ export default {
   // The live catalogue comes from the gateway's /v1/models; these are starting points only.
   models: [
     { id: "combo:auto", name: "Gateway auto combo" },
+    // NSR-5: route choices for clients that can only pick from a list.
+    { id: "combo:auto#route=climb-up", name: "Gateway auto combo (climb up the tiers)" },
+    { id: "combo:auto#route=climb-down", name: "Gateway auto combo (climb down the tiers)" },
+    { id: "combo:auto#distributed", name: "Gateway auto combo (split across the model pool)" },
   ],
   // Any catalogue id (and any "#selector" suffix) is accepted and checked by the executor.
   passthroughModels: true,

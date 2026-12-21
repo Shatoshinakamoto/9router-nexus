@@ -328,5 +328,80 @@ export function normalizeNexusP2pModels(data) {
     });
   }
   if (!seen.has("combo:auto")) out.push({ id: "combo:auto", name: "Gateway auto combo", p2p: { tiers: [], engines: [] } });
+  return [...out, ...nexusP2pVirtualModels(out)];
+}
+
+/** Most extra picker rows NSR-5 adds, so a large catalogue does not flood the model picker. */
+const MAX_VIRTUAL_MODELS = 300;
+
+/** Route-only picker rows for the gateway's auto combo (no tier needed). */
+const VIRTUAL_ROUTES = Object.freeze([
+  ["route=climb-up", "climb up the tiers"],
+  ["route=climb-down", "climb down the tiers"],
+  ["distributed", "split across the model pool"],
+]);
+
+/**
+ * NSR-5: "virtual models" so clients that can only pick a model name from a list (no headers, no typing)
+ * can still choose a tier or route: `<model>#tier=<T>` for each tier that serves a model, plus route rows
+ * for the auto combo. Every id is built from values that already passed the allow-lists above, and the
+ * selector part is re-checked by parseSelector when a request uses it.
+ * @param {Array<{id:string,p2p?:{tiers:string[]}}>} rows normalized catalogue rows
+ * @returns {Array<{id:string,name:string,virtual:true}>}
+ */
+export function nexusP2pVirtualModels(rows) {
+  const out = [];
+  for (const [sel, what] of VIRTUAL_ROUTES) out.push({ id: `combo:auto#${sel}`, name: `Gateway auto combo (${what})`, virtual: true });
+  for (const r of rows || []) {
+    if (r?.kind === "embedding") continue;
+    for (const tier of r?.p2p?.tiers || []) {
+      if (out.length >= MAX_VIRTUAL_MODELS) return out;
+      out.push({ id: `${r.id}#tier=${tier}`, name: `${r.id} on tier ${tier}`, virtual: true });
+    }
+  }
   return out;
+}
+
+// ---- NSR-3: "served by" facts from a gateway answer -----------------------------------------------------------
+
+/** Gateway answer headers kept for the request log, with the key each is stored under. */
+const NETWORK_INFO_HEADERS = Object.freeze({
+  "x-p2p-job-id": "jobId",
+  "x-p2p-combo": "combo",
+  "x-p2p-combo-model": "comboModel",
+  "x-p2p-workspace-id": "workspaceId",
+});
+// SECURITY: gateway text goes into our own log and DB; allow-list the characters and cap the length so a hostile
+// gateway can not inject log lines or bloat the store (CWE-117, CWE-400).
+const NETWORK_INFO_VALUE = /^[A-Za-z0-9._:/@+=-]{1,128}$/;
+
+/**
+ * Pick the allow-listed "served by" facts from a nexus-p2p-network answer (NSR-3).
+ * @param {Headers|undefined} headers upstream response headers
+ * @param {object} [extra] more facts already checked by the caller (e.g. {engine}, {paid})
+ * @returns {object|null} e.g. {jobId, combo, comboModel, engine}; null when there is nothing to keep
+ */
+export function networkInfoFromHeaders(headers, extra = {}) {
+  const out = {};
+  if (typeof headers?.get === "function") {
+    for (const [name, key] of Object.entries(NETWORK_INFO_HEADERS)) {
+      const v = headers.get(name);
+      if (v && NETWORK_INFO_VALUE.test(v)) out[key] = v;
+    }
+  }
+  for (const [k, v] of Object.entries(extra || {})) {
+    if (v === undefined || v === null) continue;
+    if (typeof v === "string") {
+      if (NETWORK_INFO_VALUE.test(v)) out[k] = v;
+    } else if (typeof v === "object") {
+      out[k] = v;
+    }
+  }
+  return Object.keys(out).length ? out : null;
+}
+
+/** The engine kind a gateway names in a non-stream answer body ("served_model_engine"), if well formed. */
+export function servedEngineOf(body) {
+  const v = body && typeof body === "object" ? body.served_model_engine : undefined;
+  return typeof v === "string" && /^[a-z0-9_-]{1,32}$/.test(v) ? v : undefined;
 }

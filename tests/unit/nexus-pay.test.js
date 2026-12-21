@@ -267,8 +267,10 @@ describe("nexus-p2p executor auto-pay round trip", () => {
     await wallet.createOrImport(EVM_SK);
     await wallet.updatePassport({ enabled: true, maxPerRequestMicroUsd: 1000, maxPerDayMicroUsd: 5000, chains: ["base"] });
     await wallet.pinGateway(base, gw.pubHex);
-    const { response } = await call();
+    const result = await call();
+    const { response } = result;
     expect(response.status).toBe(200);
+    expect(result.network.paid).toMatchObject({ status: "paid", microUsd: 600, chain: "base" });
     expect(seen).toHaveLength(2);
     expect(seen[0].headers["payment-signature"]).toBeUndefined();
     const pay = JSON.parse(Buffer.from(seen[1].headers["payment-signature"], "base64").toString("utf8"));

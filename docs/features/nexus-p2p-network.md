@@ -80,14 +80,26 @@ Other examples: `nexus-p2p/combo:auto` (gateway's own combo), `nexus-p2p/llama3.
 (cheapest tier first), `nexus-p2p/big-model#distributed`. A client can instead send
 `X-P2P-Trust: private` to 9Router and it is forwarded after validation.
 
+4. **Pick a tier from a list (NSR-5).** Clients that can only choose a model name (no headers, no typing) see
+   extra picker rows: `<model>#tier=<tier>` for every tier the gateway says serves that model, and
+   `combo:auto#route=climb-up`, `combo:auto#route=climb-down`, `combo:auto#distributed`. At most 300 extra rows
+   are added; embedding models get none. The selector part is checked again when a request uses it.
+5. **Change settings later (NSR-2).** Providers → the connection → Edit: gateway URL, routing defaults and
+   Free/Paid. The dialog runs the same URL and selector checks as the executor and refuses to save a bad value.
+6. **See who served an answer (NSR-3).** Usage → Request details shows a **NEXUS network** box with the gateway's
+   job id, served model and combo (from `X-P2P-Job-Id`, `X-P2P-Combo-Model`, `X-P2P-Combo`), the engine kind for
+   non-streamed answers (`served_model_engine`), and for paid jobs the cost, chain and receipt id. The console log
+   gets one `NEXUS-P2P job=… model=…` line. Values must match `[A-Za-z0-9._:/@+=-]{1,128}` or are dropped
+   (CWE-117 log injection, CWE-400).
+
 ## Dependencies
 
 No new packages. Uses Node's `URL` and `fetch`. CVE check: not applicable (no dependency change, 2026-12-19).
 
 ## Limitations & known risks
 
-- Routing defaults can be set when adding a connection only (edit later: NSR-2).
-- The answer's `served_model_engine` and `X-P2P-Job-Id` are not yet shown in 9Router's logs (NSR-3).
+- The engine kind of a **streamed** answer is not recorded (it arrives in the last stream chunk); job id and
+  served model are.
 - Gateway combos are not listed (the gateway has no client combo list yet, NSR-11); `combo:auto` is seeded.
 - A client `X-P2P-Route: custom:...` header keeps only the tier names of each step, not per-step lanes.
 - LAN gateways over plain `http` are refused by design; put them behind TLS.

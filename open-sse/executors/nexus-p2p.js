@@ -22,7 +22,7 @@
  * The paid retry runs with upstream retries off, so one payment is never sent twice.
  */
 import { DefaultExecutor } from "./default.js";
-import { resolveNexusP2pBaseUrl, resolveNexusP2pRequest, NexusP2pSelectorError } from "../services/nexusP2p.js";
+import { resolveNexusP2pBaseUrl, resolveNexusP2pRequest, NexusP2pSelectorError, networkInfoFromHeaders } from "../services/nexusP2p.js";
 import {
   NexusPayError, parsePaymentRequired, verifyGatewayQuote, verifyGatewayReceipt, chooseOption,
   buildEvmExactPayment, encodePaymentHeader, chainOfNetwork,
@@ -94,9 +94,11 @@ export class NexusP2pExecutor extends DefaultExecutor {
       return { response, url: null, headers: {}, transformedBody: args?.body };
     }
     const first = await super.execute(args);
-    if (args?.credentials?.providerSpecificData?.payMode !== PAY_MODE_PAID || first?.response?.status !== 402) return first;
+    if (args?.credentials?.providerSpecificData?.payMode !== PAY_MODE_PAID || first?.response?.status !== 402) {
+      return withNetworkInfo(first, args);
+    }
     try {
-      return await this.payAndRetry(args, first);
+      return withNetworkInfo(await this.payAndRetry(args, first), args);
     } catch (err) {
       if (!(err instanceof NexusPayError) && !err?.code?.startsWith?.("nexus_pay_")) throw err;
       args?.log?.warn?.("NEXUS-PAY", `not paid: ${err.code}`);
@@ -144,7 +146,9 @@ export class NexusP2pExecutor extends DefaultExecutor {
       if (raw && raw.length < 16384) receipt = JSON.parse(Buffer.from(raw, "base64").toString("utf8"));
     } catch { receipt = null; }
     const pinned = networkWallet.pinnedKey(baseUrl);
+    if (second) second.paid = { status: "unconfirmed", microUsd: priceMicro, chain };
     if (receipt && verifyGatewayReceipt(receipt, pinned) && receipt.quote_id === quote.quote_id) {
+      second.paid = { status: "paid", microUsd: priceMicro, chain: chainOfNetwork(receipt.network) || chain, receiptId: String(receipt.receipt_id).slice(0, 64) };
       await networkWallet.finishReservation(reservationId, "paid", {
         chain: chainOfNetwork(receipt.network) || chain, network: receipt.network, transaction: receipt.transaction, receiptId: receipt.receipt_id, receipt,
       });
@@ -154,6 +158,22 @@ export class NexusP2pExecutor extends DefaultExecutor {
     }
     return second;
   }
+}
+
+/**
+ * NSR-3: attach the gateway's "served by" facts (job id, combo, payment) to an executor result as `network`,
+ * where chatCore stores it in the request log. Also writes one log line. Never throws.
+ */
+function withNetworkInfo(result, args) {
+  try {
+    const info = networkInfoFromHeaders(result?.response?.headers, { paid: result?.paid });
+    if (info && result) {
+      result.network = info;
+      const parts = [info.jobId && `job=${info.jobId}`, info.comboModel && `model=${info.comboModel}`, info.paid && `paid=${info.paid.status}`].filter(Boolean);
+      if (parts.length) args?.log?.info?.("NEXUS-P2P", parts.join(" "));
+    }
+  } catch { /* logging facts must never break a request */ }
+  return result;
 }
 
 export default NexusP2pExecutor;
