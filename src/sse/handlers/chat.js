@@ -28,6 +28,7 @@ import { updateProviderCredentials, checkAndRefreshToken } from "../services/tok
 import { getProjectIdForConnection } from "open-sse/services/projectId.js";
 import { stripModelContextMarker } from "open-sse/utils/modelMarkers.js";
 import { getKeyAccessContext, enforceKeyAccess, filterAdapterModels } from "../services/keyAccess.js";
+import { floorCombo } from "open-sse/services/benchFloor.js";
 import { resolveSmartChoice } from "../services/systemoneRouter.js";
 import { detectClientTool } from "open-sse/utils/clientDetector.js";
 import { CLAUDE_COMPACT_HEADER, CLAUDE_COMPACT_TRIGGERS, isValidClaudeCompactModel } from "@/shared/constants/cliTools.js";
@@ -135,10 +136,23 @@ export async function handleChat(request, clientRawRequest = null) {
   const requiredCapabilities = detectRequiredCapabilities(body);
 
   // Check if model is a combo (has multiple models with fallback)
-  const comboModels = await getComboModels(modelStr);
-  if (comboModels) {
+  const allComboModels = await getComboModels(modelStr);
+  if (allComboModels) {
     // Check for combo-specific strategy first, fallback to global
     const comboStrategies = settings.comboStrategies || {};
+    // NBS-49: an optional minimum NEXUS benchmark score for this combo. Models under the floor are skipped before
+    // any strategy, capacity adapter or credential is looked at.
+    // SECURITY: fail closed (CWE-636): a floor that can't be checked, or that no model meets, stops the combo here
+    // instead of running unchecked models. The scores path comes from the server environment, never the request.
+    const floored = floorCombo(allComboModels, comboStrategies[modelStr]?.scoreFloor, process.env.NEXUS_BENCH_SCORES_FILE);
+    if (floored.error) {
+      log.warn("CHAT", `Combo "${modelStr}" stopped by its score floor: ${floored.error}`);
+      return errorResponse(HTTP_STATUS.SERVICE_UNAVAILABLE, `Combo "${modelStr}": ${floored.error}`);
+    }
+    if (floored.applied && floored.skipped.length > 0) {
+      log.info("CHAT", `Combo "${modelStr}" score floor skipped ${floored.skipped.map((s) => `${s.model} (${s.reason})`).join(", ")}`);
+    }
+    const comboModels = floored.models;
     const comboSpecificStrategy = comboStrategies[modelStr]?.fallbackStrategy;
     const comboStrategy = comboSpecificStrategy || settings.comboStrategy || "fallback";
     const augmentedModels = await filterAdapterModels(keyAccess, augmentModelsWithCapacityAdapter(comboModels, requiredCapabilities, settings), comboModels);
