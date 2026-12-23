@@ -213,6 +213,24 @@ describe("network wallet store", () => {
     expect(wallet.status(now).spentTodayMicroUsd).toBe(1000);
   });
 
+  it("prunes only old terminal history when the bounded spend log is full", async () => {
+    await wallet.createOrImport(EVM_SK);
+    await wallet.updatePassport({ enabled: true, maxPerRequestMicroUsd: 2, maxPerDayMicroUsd: 1500, chains: ["base"] });
+    const now = 1_800_000_000;
+    const oldDay = new Date((now - 8 * 24 * 60 * 60) * 1000).toISOString().slice(0, 10);
+    const file = path.join(tmp, "network-wallet.json");
+    const state = JSON.parse(fs.readFileSync(file, "utf8"));
+    state.spends = Array.from({ length: 1000 }, (_, i) => ({
+      id: i.toString(16).padStart(32, "0"), day: oldDay, at: now - 8 * 24 * 60 * 60, micro: 1,
+      quoteId: `q_old_${i}`, gateway: "https://gw.example", status: "paid"
+    }));
+    fs.writeFileSync(file, JSON.stringify(state));
+    const reservation = await wallet.reserve({ priceMicro: 1, quoteId: "q_today", gateway: "https://gw.example", nowSec: now });
+    expect(reservation.reservationId).toMatch(/^[0-9a-f]{32}$/);
+    expect(wallet.status(now).spentTodayMicroUsd).toBe(1);
+    expect(wallet.status(now).spends).toHaveLength(1);
+  });
+
   it("does not allow a paid reservation to be released later", async () => {
     await wallet.createOrImport(EVM_SK);
     await wallet.updatePassport({ enabled: true, maxPerRequestMicroUsd: 1000, maxPerDayMicroUsd: 5000, chains: ["base"] });
