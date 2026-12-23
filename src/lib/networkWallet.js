@@ -205,7 +205,7 @@ function load() {
   };
   for (const spend of result.spends) {
     if (!spend || typeof spend !== "object" || !Number.isSafeInteger(spend.micro) || spend.micro < 0 ||
-        !/^\\d{4}-\\d{2}-\\d{2}$/.test(spend.day) ||
+        !/^\d{4}-\d{2}-\d{2}$/.test(spend.day) ||
         !["reserved", "paid", "unconfirmed", "released"].includes(spend.status)) {
       throw new Error("network-wallet.json contains an invalid spend record");
     }
