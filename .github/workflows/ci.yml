@@ -1,0 +1,53 @@
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/master' }}
+
+jobs:
+  payment-regression:
+    name: NEXUS payment and wallet regression
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+      # Bootstrap reproducible lockfiles for this repository, which previously ignored them.
+      - name: Generate npm lockfiles
+        run: |
+          npm install --package-lock-only --ignore-scripts --no-audit --no-fund
+          npm install --prefix tests --package-lock-only --ignore-scripts --no-audit --no-fund
+      - name: Install application dependencies
+        run: npm ci --no-audit --no-fund
+      - name: Install test dependencies
+        run: npm ci --prefix tests --no-audit --no-fund
+      - name: Run NEXUS wallet and payment regression tests
+        run: npm run test:nexus-pay --prefix tests
+      - name: Run complete unit suite (baseline visibility)
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          npm test --prefix tests 2>&1 | tee "$RUNNER_TEMP/9router-full-suite.log"
+      - name: Upload bootstrap lockfiles and full-suite log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: 9router-ci-bootstrap
+          path: |
+            package-lock.json
+            tests/package-lock.json
+            ${{ runner.temp }}/9router-full-suite.log
+          if-no-files-found: warn
