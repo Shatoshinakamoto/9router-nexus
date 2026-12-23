@@ -257,23 +257,30 @@ export function createOrImport(secretHex) {
     const w = load();
     if (w.wallet) throw new Error("A wallet already exists. Remove it first.");
     let sk;
-    if (secretHex) {
-      const h = String(secretHex).trim().toLowerCase().replace(/^0x/, "");
-      if (!HEX64.test(h)) throw new Error("A spending key is 64 hex characters.");
-      sk = Uint8Array.from(Buffer.from(h, "hex"));
-    } else {
-      sk = Uint8Array.from(crypto.randomBytes(32));
-    }
-    let address;
     try {
-      address = evmAddress(sk);
-    } catch {
-      throw new Error("That is not a valid spending key.");
+      if (secretHex) {
+        const h = String(secretHex).trim().toLowerCase().replace(/^0x/, "");
+        if (!HEX64.test(h)) throw new Error("A spending key is 64 hex characters.");
+        sk = Uint8Array.from(Buffer.from(h, "hex"));
+      } else {
+        sk = Uint8Array.from(crypto.randomBytes(32));
+      }
+      let address;
+      let solana;
+      let sealed;
+      try {
+        address = evmAddress(sk);
+        solana = solanaAddress(sk);
+        sealed = seal(sk);
+      } catch {
+        throw new Error("That is not a valid spending key.");
+      }
+      w.wallet = { family: "evm", address, solanaAddress: solana, sealed, createdAt: Math.floor(Date.now() / 1000) };
+      save(w);
+      return { address };
+    } finally {
+      sk?.fill(0);
     }
-    w.wallet = { family: "evm", address, solanaAddress: solanaAddress(sk), sealed: seal(Buffer.from(sk)), createdAt: Math.floor(Date.now() / 1000) };
-    save(w);
-    sk.fill(0);
-    return { address };
   });
 }
 
