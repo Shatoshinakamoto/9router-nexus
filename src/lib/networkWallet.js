@@ -267,14 +267,13 @@ export function createOrImport(secretHex) {
       }
       let address;
       let solana;
-      let sealed;
       try {
         address = evmAddress(sk);
         solana = solanaAddress(sk);
-        sealed = seal(sk);
       } catch {
         throw new Error("That is not a valid spending key.");
       }
+      const sealed = seal(sk);
       w.wallet = { family: "evm", address, solanaAddress: solana, sealed, createdAt: Math.floor(Date.now() / 1000) };
       save(w);
       return { address };
