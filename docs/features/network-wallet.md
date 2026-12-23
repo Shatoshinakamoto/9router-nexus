@@ -149,6 +149,8 @@ widely used by Ethereum tooling.
   the cost of each job.
 - The wallet API needs a real dashboard login (a session cookie), also when "require login" is off.
 - Anyone with access to the 9Router data folder and the machine can spend within the caps; keep caps low.
+- The wallet lock is process-local. Run exactly one 9Router process per `NETWORK_WALLET_DIR`; multi-process deployments need an OS-backed lock or transactional store before they can share a wallet safely.
+- On Windows, Node's `chmod(0600)` does not create a private DACL. The wallet module currently relies on the parent data directory's inherited ACL and does not verify it. Keep `NETWORK_WALLET_DIR` inside a user-private application-data directory; explicit Windows DACL enforcement remains an open security task.
 
 ## Troubleshooting
 
@@ -158,6 +160,7 @@ widely used by Ethereum tooling.
 | `nexus_pay_not_pinned` | pin the gateway's quote key on the Network Wallet page |
 | `nexus_pay_untrusted_quote` | the quote is not signed by the pinned key: the gateway key changed or someone is in between; check with the operator before re-pinning |
 | `nexus_pay_budget` | price above the per-request cap, or the daily cap is used up |
+| `nexus_pay_history_full` | 1,000 spend records cannot be safely pruned without losing current-day or unresolved entries; reconcile old unconfirmed payments and retry after the history can be safely compacted |
 | `nexus_pay_passport_expired` | the end date passed; set a new one |
 | `nexus_pay_no_chain` | the gateway accepts none of your ticked chains |
 | `nexus_pay_bad_quote` | the gateway sent a malformed quote, or one for another model or another deposit |
@@ -168,11 +171,7 @@ widely used by Ethereum tooling.
 
 ## Test evidence
 
-`tests/unit/nexus-pay.test.js` (16 tests): gateway vectors for quote and receipt, tampered/foreign/expired
-quotes, passport rules, EIP-3009 signature recovery (low-S, v 27/28), wallet file modes and sealing, cap
-reservations, and a full round trip through the executor against a local fake gateway (pays once when pinned;
-pays nothing when unpinned or over the cap; free mode never sends the paid header). Run 2026-12-20: 46/46 with
-`nexus-p2p-provider.test.js`; full suite 5293 pass / 51 fail, all failures pre-existing (baseline 55).
+`tests/unit/nexus-pay.test.js` now includes coverage for fsync-backed private writes, oversized/symlinked state files, current-day history caps, monotonic reservation transitions, bounded prepaid sessions, and sealing-key removal, in addition to gateway vectors, signature recovery, passport rules and fake-gateway payment round trips. The expanded targeted suite has not yet produced a verified CI result; do not treat the new tests as passing until the run completes.
 
 `tests/unit/nexus-pay-session.test.js` (7 tests, NSR-33d): deposit quote rules, deposit vs. caps, deposit
 setting validation, and the executor against a fake gateway: one deposit for several jobs with
