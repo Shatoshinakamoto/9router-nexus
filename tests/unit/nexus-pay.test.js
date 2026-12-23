@@ -173,6 +173,82 @@ describe("network wallet store", () => {
     }
   });
 
+  it("fsyncs private state and refuses oversized wallet files", async () => {
+    const fsync = vi.spyOn(fs, "fsyncSync");
+    try {
+      await wallet.createOrImport(EVM_SK);
+      expect(fsync.mock.calls.length).toBeGreaterThanOrEqual(2); // sealing key and wallet state
+    } finally {
+      fsync.mockRestore();
+    }
+    resetWallet();
+    fs.writeFileSync(path.join(tmp, "network-wallet.json"), Buffer.alloc(4 * 1024 * 1024 + 1));
+    expect(() => wallet.status()).toThrow(/bounded regular file/);
+  });
+
+  it("rejects symlinked wallet state instead of following it", async () => {
+    if (process.platform === "win32") return; // symlink creation requires elevated/developer-mode privileges on some runners
+    await wallet.createOrImport(EVM_SK);
+    const file = path.join(tmp, "network-wallet.json");
+    const target = path.join(tmp, "wallet-state-target.json");
+    fs.renameSync(file, target);
+    fs.symlinkSync(target, file);
+    expect(() => wallet.status()).toThrow(/bounded regular file/);
+  });
+
+  it("never truncates current-day spends when the bounded history is full", async () => {
+    await wallet.createOrImport(EVM_SK);
+    await wallet.updatePassport({ enabled: true, maxPerRequestMicroUsd: 2, maxPerDayMicroUsd: 1500, chains: ["base"] });
+    const now = 1_800_000_000;
+    const day = new Date(now * 1000).toISOString().slice(0, 10);
+    const file = path.join(tmp, "network-wallet.json");
+    const state = JSON.parse(fs.readFileSync(file, "utf8"));
+    state.spends = Array.from({ length: 1000 }, (_, i) => ({
+      id: i.toString(16).padStart(32, "0"), day, at: now, micro: 1,
+      quoteId: `q_${i}`, gateway: "https://gw.example", status: "paid"
+    }));
+    fs.writeFileSync(file, JSON.stringify(state));
+    await expect(wallet.reserve({ priceMicro: 1, quoteId: "q_new", gateway: "https://gw.example", nowSec: now }))
+      .rejects.toMatchObject({ code: "nexus_pay_history_full" });
+    expect(wallet.status(now).spentTodayMicroUsd).toBe(1000);
+  });
+
+  it("does not allow a paid reservation to be released later", async () => {
+    await wallet.createOrImport(EVM_SK);
+    await wallet.updatePassport({ enabled: true, maxPerRequestMicroUsd: 1000, maxPerDayMicroUsd: 5000, chains: ["base"] });
+    const reservation = await wallet.reserve({ priceMicro: 600, quoteId: "q_paid", gateway: "https://gw.example", nowSec: 1_800_000_000 });
+    await wallet.finishReservation(reservation.reservationId, "paid", {
+      receiptId: "r_verified", receipt: { receipt_id: "r_verified", status: "settled" }
+    });
+    await expect(wallet.finishReservation(reservation.reservationId, "released"))
+      .rejects.toMatchObject({ code: "nexus_pay_reservation_state" });
+    expect(wallet.status(1_800_000_000).spentTodayMicroUsd).toBe(600);
+  });
+
+  it("bounds prepaid-session expiry and never accepts a balance above the deposit", async () => {
+    const now = Math.floor(Date.now() / 1000);
+    const baseUrl = "https://gw.example";
+    const sessionId = `ps_${"ab".repeat(16)}`;
+    await expect(wallet.saveSession(baseUrl, {
+      id: sessionId, depositMicroUsd: 1000, expiresAt: now + 25 * 60 * 60, receiptId: "r_bad"
+    })).rejects.toMatchObject({ code: "nexus_pay_session_bad" });
+    await wallet.saveSession(baseUrl, {
+      id: sessionId, depositMicroUsd: 1000, expiresAt: now + 60 * 60, receiptId: "r_good"
+    });
+    wallet.noteSessionBalance(baseUrl, sessionId, 1001);
+    expect(wallet.status().sessions["https://gw.example"].balanceMicroUsd).toBe(1000);
+    wallet.noteSessionBalance(baseUrl, sessionId, 400);
+    expect(wallet.status().sessions["https://gw.example"].balanceMicroUsd).toBe(400);
+  });
+
+  it("deletes the local sealing key when removing the wallet", async () => {
+    await wallet.createOrImport(EVM_SK);
+    expect(fs.existsSync(path.join(tmp, "network-wallet.key"))).toBe(true);
+    await wallet.removeWallet();
+    expect(fs.existsSync(path.join(tmp, "network-wallet.key"))).toBe(false);
+    expect(wallet.status().address).toBe(null);
+  });
+
   it("rejects bad keys and bad passport values", async () => {
     await expect(wallet.createOrImport("zz")).rejects.toThrow();
     await expect(wallet.createOrImport("0".repeat(64))).rejects.toThrow(); // zero is not a valid secp256k1 key
