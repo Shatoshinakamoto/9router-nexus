@@ -434,7 +434,7 @@ export function sessionFor(baseUrl, nowSec = Math.floor(Date.now() / 1000)) {
 export function saveSession(baseUrl, { id, depositMicroUsd, expiresAt, receiptId }) {
   return withLock(() => {
     const nowSec = Math.floor(Date.now() / 1000);
-    if (!SESSION_ID.test(String(id)) || !Number.isSafeInteger(depositMicroUsd) || depositMicroUsd <= 0 ||
+    if (!SESSION_ID.test(String(id)) || !Number.isSafeInteger(depositMicroUsd) || depositMicroUsd < SESSION_DEPOSIT_MIN || depositMicroUsd > SESSION_DEPOSIT_MAX ||
         !Number.isSafeInteger(expiresAt) || expiresAt <= nowSec + 60 || expiresAt > nowSec + 24 * 60 * 60 + 60) {
       throw Object.assign(new Error("The gateway sent a malformed or unbounded session."), { code: "nexus_pay_session_bad", status: 502 });
     }
