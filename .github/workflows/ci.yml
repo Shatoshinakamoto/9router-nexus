@@ -24,7 +24,6 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
-          cache: npm
       # Bootstrap reproducible lockfiles for this repository, which previously ignored them.
       - name: Generate npm lockfiles
         run: |
