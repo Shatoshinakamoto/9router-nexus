@@ -62,7 +62,8 @@ PUBLIC.md
 Thanks.md
 PUBLIC.en.md
 PR/*
-package-lock.json
+# Commit npm lockfiles for reproducible application/test installs.
+!package-lock.json
 
 
 #Ignore vscode AI rules
