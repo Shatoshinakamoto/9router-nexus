@@ -364,25 +364,46 @@ export function reserve({ priceMicro, quoteId, gateway, nowSec, deposit = false 
   return withLock(() => {
     const w = load();
     if (!w.wallet) throw Object.assign(new Error("No network wallet. Create one in Network Wallet."), { code: "nexus_pay_no_wallet", status: 402 });
+    const today = utcDay(nowSec);
     const refusal = checkPassport(w.passport, priceMicro, spentToday(w, nowSec), nowSec, { deposit });
     if (refusal) throw refusal;
-    const reservationId = crypto.randomBytes(8).toString("hex");
-    w.spends.push({ id: reservationId, day: utcDay(nowSec), at: nowSec, micro: priceMicro, quoteId, gateway, status: "reserved", ...(deposit ? { kind: "session_deposit" } : {}) });
-    if (w.spends.length > MAX_SPENDS) w.spends = w.spends.slice(-MAX_SPENDS);
+    // Never truncate today's spend records: doing so would undercount the daily cap. Old terminal history may
+    // be pruned, but current-day and unresolved reservations remain until explicitly reconciled.
+    if (w.spends.length >= MAX_SPENDS) {
+      const cutoff = utcDay(nowSec - 7 * 24 * 60 * 60);
+      w.spends = w.spends.filter(s => s.day >= cutoff || s.status === "reserved" || s.status === "unconfirmed");
+      if (w.spends.length >= MAX_SPENDS) {
+        throw Object.assign(new Error("Wallet spend history is full; refusing additional automatic payments."), {
+          code: "nexus_pay_history_full", status: 429
+        });
+      }
+    }
+    const reservationId = crypto.randomBytes(16).toString("hex");
+    w.spends.push({ id: reservationId, day: today, at: nowSec, micro: priceMicro, quoteId, gateway, status: "reserved", ...(deposit ? { kind: "session_deposit" } : {}) });
     save(w);
     return { reservationId, passport: w.passport, secretKey: unseal(w.wallet.sealed) };
   });
 }
 
 /**
- * Finish a reservation. status: "paid" (receipt verified), "unconfirmed" (payment sent, no valid receipt: still
- * counts against the caps) or "released" (nothing was sent).
+ * Finish a reservation exactly once. Terminal states cannot be rewritten: a paid or unconfirmed reservation can
+ * never be changed to released, which would otherwise reduce the persisted daily-spend total.
  */
 export function finishReservation(reservationId, statusWord, extra = {}) {
   return withLock(() => {
+    if (!["paid", "unconfirmed", "released"].includes(statusWord)) {
+      throw Object.assign(new Error("Invalid wallet reservation transition."), { code: "nexus_pay_reservation_state", status: 409 });
+    }
     const w = load();
     const s = w.spends.find((x) => x.id === reservationId);
     if (!s) return;
+    if (s.status !== "reserved") {
+      if (s.status === statusWord) return; // idempotent replay
+      throw Object.assign(new Error("Wallet reservation is already terminal."), { code: "nexus_pay_reservation_state", status: 409 });
+    }
+    if (statusWord === "paid" && (!extra.receipt || typeof extra.receipt !== "object" || !extra.receiptId)) {
+      throw Object.assign(new Error("A verified receipt is required to mark a reservation paid."), { code: "nexus_pay_receipt_required", status: 409 });
+    }
     s.status = statusWord;
     for (const k of ["network", "chain", "transaction", "receiptId", "receipt"]) if (extra[k] !== undefined) s[k] = extra[k];
     save(w);
@@ -396,17 +417,20 @@ export function finishReservation(reservationId, statusWord, extra = {}) {
 export function sessionFor(baseUrl, nowSec = Math.floor(Date.now() / 1000)) {
   try {
     const s = load().sessions[gatewayId(baseUrl)];
-    return s && SESSION_ID.test(String(s.id)) && s.expiresAt > nowSec + 60 ? s.id : "";
+    return s && SESSION_ID.test(String(s.id)) && Number.isSafeInteger(s.balanceMicroUsd) &&
+      s.balanceMicroUsd > 0 && s.expiresAt > nowSec + 60 ? s.id : "";
   } catch {
     return "";
   }
 }
 
-/** Remember the session opened on a gateway (replaces any older one). Ids are allow-listed (CWE-20). */
+/** Remember a gateway session; its TTL must match the gateway's bounded 24-hour session contract. */
 export function saveSession(baseUrl, { id, depositMicroUsd, expiresAt, receiptId }) {
   return withLock(() => {
-    if (!SESSION_ID.test(String(id)) || !Number.isSafeInteger(depositMicroUsd) || !Number.isSafeInteger(expiresAt)) {
-      throw Object.assign(new Error("The gateway sent a malformed session."), { code: "nexus_pay_session_bad", status: 502 });
+    const nowSec = Math.floor(Date.now() / 1000);
+    if (!SESSION_ID.test(String(id)) || !Number.isSafeInteger(depositMicroUsd) || depositMicroUsd <= 0 ||
+        !Number.isSafeInteger(expiresAt) || expiresAt <= nowSec + 60 || expiresAt > nowSec + 24 * 60 * 60 + 60) {
+      throw Object.assign(new Error("The gateway sent a malformed or unbounded session."), { code: "nexus_pay_session_bad", status: 502 });
     }
     const w = load();
     const gid = gatewayId(baseUrl);
@@ -425,7 +449,7 @@ export function noteSessionBalance(baseUrl, id, balanceMicroUsd) {
   return withLock(() => {
     const w = load();
     const s = w.sessions[gatewayId(baseUrl)];
-    if (!s || s.id !== id || !Number.isSafeInteger(balanceMicroUsd) || balanceMicroUsd < 0) return;
+    if (!s || s.id !== id || !Number.isSafeInteger(balanceMicroUsd) || balanceMicroUsd < 0 || balanceMicroUsd > s.depositMicroUsd) return;
     s.balanceMicroUsd = balanceMicroUsd;
     save(w);
   });
