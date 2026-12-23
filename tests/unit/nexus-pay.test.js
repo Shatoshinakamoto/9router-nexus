@@ -230,15 +230,15 @@ describe("network wallet store", () => {
     const baseUrl = "https://gw.example";
     const sessionId = `ps_${"ab".repeat(16)}`;
     await expect(wallet.saveSession(baseUrl, {
-      id: sessionId, depositMicroUsd: 1000, expiresAt: now + 25 * 60 * 60, receiptId: "r_bad"
+      id: sessionId, depositMicroUsd: 10_000, expiresAt: now + 25 * 60 * 60, receiptId: "r_bad"
     })).rejects.toMatchObject({ code: "nexus_pay_session_bad" });
     await wallet.saveSession(baseUrl, {
-      id: sessionId, depositMicroUsd: 1000, expiresAt: now + 60 * 60, receiptId: "r_good"
+      id: sessionId, depositMicroUsd: 10_000, expiresAt: now + 60 * 60, receiptId: "r_good"
     });
-    wallet.noteSessionBalance(baseUrl, sessionId, 1001);
-    expect(wallet.status().sessions["https://gw.example"].balanceMicroUsd).toBe(1000);
-    wallet.noteSessionBalance(baseUrl, sessionId, 400);
-    expect(wallet.status().sessions["https://gw.example"].balanceMicroUsd).toBe(400);
+    wallet.noteSessionBalance(baseUrl, sessionId, 10_001);
+    expect(wallet.status().sessions["https://gw.example"].balanceMicroUsd).toBe(10_000);
+    wallet.noteSessionBalance(baseUrl, sessionId, 4_000);
+    expect(wallet.status().sessions["https://gw.example"].balanceMicroUsd).toBe(4_000);
   });
 
   it("deletes the local sealing key when removing the wallet", async () => {
