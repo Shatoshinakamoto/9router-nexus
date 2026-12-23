@@ -6,7 +6,8 @@
   "description": "Unit tests for 9router embeddings endpoint",
   "scripts": {
     "test": "vitest run --reporter=verbose",
-    "test:watch": "vitest --reporter=verbose"
+    "test:watch": "vitest --reporter=verbose",
+    "test:nexus-pay": "vitest run --reporter=verbose unit/nexus-pay.test.js unit/nexus-pay-session.test.js unit/nexus-pay-solana.test.js"
   },
   "devDependencies": {
     "vitest": "^4.1.12"
