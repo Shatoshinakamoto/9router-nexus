@@ -377,7 +377,7 @@ export function reserve({ priceMicro, quoteId, gateway, nowSec, deposit = false 
     // be pruned, but current-day and unresolved reservations remain until explicitly reconciled.
     if (w.spends.length >= MAX_SPENDS) {
       const cutoff = utcDay(nowSec - 7 * 24 * 60 * 60);
-      w.spends = w.spends.filter(s => s.day >= cutoff || s.status === "reserved" || s.status === "unconfirmed");
+      w.spends = w.spends.filter(s => s.status !== "released" && (s.day >= cutoff || s.status === "reserved" || s.status === "unconfirmed"));
       if (w.spends.length >= MAX_SPENDS) {
         throw Object.assign(new Error("Wallet spend history is full; refusing additional automatic payments."), {
           code: "nexus_pay_history_full", status: 429
