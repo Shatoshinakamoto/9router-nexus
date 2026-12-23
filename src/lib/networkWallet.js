@@ -290,6 +290,13 @@ export function removeWallet() {
     w.wallet = null;
     w.passport.enabled = false;
     save(w);
+    const keyFile = path.join(dir(), KEY_FILE);
+    try {
+      fs.unlinkSync(keyFile);
+      syncDirectory(dir());
+    } catch (error) {
+      if (error?.code !== "ENOENT") throw error;
+    }
   });
 }
 
