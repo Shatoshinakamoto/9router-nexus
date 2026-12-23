@@ -177,7 +177,7 @@ function unseal(box) {
 function load() {
   const file = path.join(dir(), WALLET_FILE);
   if (!fs.existsSync(file)) return { version: 1, wallet: null, passport: { ...DEFAULT_PASSPORT }, pins: {}, spends: [], sessions: {} };
-  const w = JSON.parse(readPrivate(file, 1024 * 1024));
+  const w = JSON.parse(readPrivate(file, 4 * 1024 * 1024));
   if (!w || typeof w !== "object" || Array.isArray(w) || w.version !== 1) {
     throw new Error("network-wallet.json has an unsupported or invalid format");
   }
