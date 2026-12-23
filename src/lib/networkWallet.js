@@ -59,51 +59,158 @@ function dir() {
   return process.env.NETWORK_WALLET_DIR || getDataDir();
 }
 
+function syncDirectory(directory) {
+  if (process.platform === "win32") return; // Windows does not support opening directories for fsync through node:fs.
+  const fd = fs.openSync(directory, fs.constants.O_RDONLY);
+  try { fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+}
+
+// Atomic, durable replacement: write a same-directory exclusive temp file, fsync it, rename, then fsync the parent.
 function writePrivate(file, data) {
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  const tmp = `${file}.${crypto.randomBytes(6).toString("hex")}.tmp`;
-  fs.writeFileSync(tmp, data, { mode: 0o600 });
-  fs.renameSync(tmp, file); // atomic replace
-  try { fs.chmodSync(file, 0o600); } catch { /* Windows: ACLs apply */ }
+  const directory = path.dirname(file);
+  fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
+  const tmp = `${file}.${crypto.randomBytes(12).toString("hex")}.tmp`;
+  const bytes = Buffer.isBuffer(data) ? data : Buffer.from(String(data), "utf8");
+  let renamed = false;
+  try {
+    const fd = fs.openSync(tmp, "wx", 0o600);
+    try {
+      let offset = 0;
+      while (offset < bytes.length) {
+        const written = fs.writeSync(fd, bytes, offset, bytes.length - offset, offset);
+        if (written <= 0) throw new Error("wallet file write made no progress");
+        offset += written;
+      }
+      fs.fsyncSync(fd);
+    } finally {
+      fs.closeSync(fd);
+    }
+    fs.renameSync(tmp, file);
+    renamed = true;
+    try { fs.chmodSync(file, 0o600); } catch { /* Windows permissions are inherited from the parent directory; see the platform security note. */ }
+    syncDirectory(directory);
+  } finally {
+    if (!renamed) {
+      try { fs.unlinkSync(tmp); } catch { /* best-effort cleanup after a failed write */ }
+    }
+  }
+}
+
+// Read bounded private state through one opened regular-file handle. Reject symlinks, path swaps and growth.
+function readPrivate(file, maxBytes) {
+  const before = fs.lstatSync(file);
+  if (!before.isFile() || before.isSymbolicLink() || before.size > maxBytes) {
+    throw new Error("wallet state must be a bounded regular file");
+  }
+  const fd = fs.openSync(file, fs.constants.O_RDONLY);
+  try {
+    const opened = fs.fstatSync(fd);
+    const current = fs.statSync(file);
+    if (!opened.isFile() || opened.size > maxBytes ||
+        opened.dev !== before.dev || opened.ino !== before.ino ||
+        current.dev !== opened.dev || current.ino !== opened.ino) {
+      throw new Error("wallet state changed while opening");
+    }
+    const buffer = Buffer.alloc(maxBytes + 1);
+    let offset = 0;
+    while (offset < buffer.length) {
+      const count = fs.readSync(fd, buffer, offset, buffer.length - offset, offset);
+      if (count === 0) break;
+      offset += count;
+    }
+    if (offset > maxBytes) throw new Error("wallet state exceeds byte limit");
+    return buffer.subarray(0, offset).toString("utf8");
+  } finally {
+    fs.closeSync(fd);
+  }
 }
 
 /** The at-rest encryption key; created on first use. */
 function encKey() {
   const file = path.join(dir(), KEY_FILE);
   if (fs.existsSync(file)) {
-    const st = fs.lstatSync(file);
-    if (!st.isFile()) throw new Error("network-wallet.key must be a regular file");
-    const k = Buffer.from(fs.readFileSync(file, "utf8").trim(), "hex");
-    if (k.length !== 32) throw new Error("network-wallet.key is damaged");
-    return k;
+    const raw = readPrivate(file, 128).trim();
+    if (!HEX64.test(raw)) throw new Error("network-wallet.key is damaged");
+    const key = Buffer.from(raw, "hex");
+    if (key.length !== 32) {
+      key.fill(0);
+      throw new Error("network-wallet.key is damaged");
+    }
+    return key;
   }
-  const k = crypto.randomBytes(32);
-  writePrivate(file, k.toString("hex") + "\n");
-  return k;
+  const key = crypto.randomBytes(32);
+  try {
+    writePrivate(file, key.toString("hex") + "\n");
+    return key;
+  } catch (error) {
+    key.fill(0);
+    throw error;
+  }
 }
 
 function seal(secret) {
   const iv = crypto.randomBytes(12);
-  const c = crypto.createCipheriv("aes-256-gcm", encKey(), iv);
-  const ct = Buffer.concat([c.update(secret), c.final()]);
-  return { iv: iv.toString("hex"), tag: c.getAuthTag().toString("hex"), ct: ct.toString("hex") };
+  const key = encKey();
+  try {
+    const cipher = crypto.createCipheriv("aes-256-gcm", key, iv);
+    const ciphertext = Buffer.concat([cipher.update(secret), cipher.final()]);
+    return { iv: iv.toString("hex"), tag: cipher.getAuthTag().toString("hex"), ct: ciphertext.toString("hex") };
+  } finally {
+    key.fill(0);
+  }
 }
 
 function unseal(box) {
-  const d = crypto.createDecipheriv("aes-256-gcm", encKey(), Buffer.from(box.iv, "hex"));
-  d.setAuthTag(Buffer.from(box.tag, "hex"));
-  return Uint8Array.from(Buffer.concat([d.update(Buffer.from(box.ct, "hex")), d.final()]));
+  const key = encKey();
+  let plaintext;
+  try {
+    const decipher = crypto.createDecipheriv("aes-256-gcm", key, Buffer.from(box.iv, "hex"));
+    decipher.setAuthTag(Buffer.from(box.tag, "hex"));
+    plaintext = Buffer.concat([decipher.update(Buffer.from(box.ct, "hex")), decipher.final()]);
+    return Uint8Array.from(plaintext);
+  } finally {
+    key.fill(0);
+    plaintext?.fill(0);
+  }
 }
 
 function load() {
   const file = path.join(dir(), WALLET_FILE);
-  if (!fs.existsSync(file)) return { version: 1, wallet: null, passport: { ...DEFAULT_PASSPORT }, pins: {}, spends: [] };
-  const w = JSON.parse(fs.readFileSync(file, "utf8"));
-  w.passport = { ...DEFAULT_PASSPORT, ...(w.passport || {}) };
-  w.pins = w.pins || {};
-  w.spends = Array.isArray(w.spends) ? w.spends : [];
-  w.sessions = w.sessions && typeof w.sessions === "object" ? w.sessions : {};
-  return w;
+  if (!fs.existsSync(file)) return { version: 1, wallet: null, passport: { ...DEFAULT_PASSPORT }, pins: {}, spends: [], sessions: {} };
+  const w = JSON.parse(readPrivate(file, 1024 * 1024));
+  if (!w || typeof w !== "object" || Array.isArray(w) || w.version !== 1) {
+    throw new Error("network-wallet.json has an unsupported or invalid format");
+  }
+  if (w.wallet !== null && (!w.wallet || typeof w.wallet !== "object" || Array.isArray(w.wallet))) {
+    throw new Error("network-wallet.json contains an invalid wallet record");
+  }
+  if (w.passport !== undefined && (!w.passport || typeof w.passport !== "object" || Array.isArray(w.passport))) {
+    throw new Error("network-wallet.json contains an invalid passport");
+  }
+  if (w.pins !== undefined && (!w.pins || typeof w.pins !== "object" || Array.isArray(w.pins))) {
+    throw new Error("network-wallet.json contains invalid gateway pins");
+  }
+  if (w.spends !== undefined && (!Array.isArray(w.spends) || w.spends.length > MAX_SPENDS)) {
+    throw new Error("network-wallet.json contains invalid spend history");
+  }
+  if (w.sessions !== undefined && (!w.sessions || typeof w.sessions !== "object" || Array.isArray(w.sessions))) {
+    throw new Error("network-wallet.json contains invalid prepaid sessions");
+  }
+  const result = {
+    ...w,
+    passport: { ...DEFAULT_PASSPORT, ...(w.passport || {}) },
+    pins: w.pins || {},
+    spends: w.spends || [],
+    sessions: w.sessions || {}
+  };
+  for (const spend of result.spends) {
+    if (!spend || typeof spend !== "object" || !Number.isSafeInteger(spend.micro) || spend.micro < 0 ||
+        !/^\\d{4}-\\d{2}-\\d{2}$/.test(spend.day) ||
+        !["reserved", "paid", "unconfirmed", "released"].includes(spend.status)) {
+      throw new Error("network-wallet.json contains an invalid spend record");
+    }
+  }
+  return result;
 }
 
 function save(w) {
