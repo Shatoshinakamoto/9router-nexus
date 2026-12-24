@@ -12,10 +12,12 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 const originalFetch = global.fetch;
 
 describe("Codex Refresh Token", () => {
-  beforeEach(() => {
+  beforeEach(async () => {
     vi.clearAllMocks();
     vi.resetModules();
     global.fetch = originalFetch;
+    // proxyFetch replaces globalThis.fetch on first import; load it before any stub is installed.
+    await import("open-sse/utils/proxyFetch.js");
   });
 
   afterEach(() => {

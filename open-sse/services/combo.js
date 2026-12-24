@@ -99,10 +99,12 @@ export function reorderByCapabilities(models, required) {
   };
 
   // Stable sort by tier (Array.prototype.sort is stable in modern engines).
-  return models
+  const reordered = models
     .map((m, i) => ({ m, i, t: tierOf(m) }))
     .sort((a, b) => a.t - b.t || a.i - b.i)
     .map((x) => x.m);
+  // Same order: hand back the caller's array (matches upstream).
+  return reordered.every((m, i) => m === models[i]) ? models : reordered;
 }
 
 /**
