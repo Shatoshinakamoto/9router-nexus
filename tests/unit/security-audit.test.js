@@ -1,3 +1,4 @@
+import os from "os";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import fs from "fs";
 import path from "path";
@@ -52,15 +53,28 @@ describe("AUDIT-002: API key masking", () => {
     expect(livePath.length).toBeGreaterThanOrEqual(1);
   });
 
-  it("byApiKey object keys should use masked key, not raw key", () => {
-    const source = fs.readFileSync(
-      path.resolve(REPO_ROOT, "src/lib/db/repos/usageRepo.js"),
-      "utf-8"
-    );
-    // The 24h path should use apiKeyMasked in the akKey template
-    expect(source).toContain("${apiKeyMasked}|${r.model}|${r.provider");
-    // Should NOT use raw r.apiKey in the key
-    expect(source).not.toContain("${r.apiKey}|${r.model}|${r.provider");
+  it("byApiKey object keys should use masked key, not raw key", async () => {
+    const previousDataDir = process.env.DATA_DIR;
+    process.env.DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), "usage-mask-"));
+    delete global._dbAdapter;
+    vi.resetModules();
+    try {
+      const { saveRequestUsage, getUsageStats } = await import("@/lib/db/index.js");
+      // Two keys that mask to the same text must stay in separate buckets.
+      const secrets = ["sk-test-aaSECRETONE1234", "sk-test-aaSECRETTWO1234"];
+      for (const apiKey of secrets) {
+        await saveRequestUsage({ provider: "p", model: "m", apiKey, tokens: { prompt_tokens: 1 } });
+      }
+      for (const period of ["24h", "today", "7d", "all"]) {
+        const stats = await getUsageStats(period);
+        expect(JSON.stringify(stats)).not.toContain("SECRET");
+        expect(Object.values(stats.byApiKey).map((b) => b.requests), period).toEqual([1, 1]);
+      }
+    } finally {
+      if (previousDataDir === undefined) delete process.env.DATA_DIR;
+      else process.env.DATA_DIR = previousDataDir;
+      delete global._dbAdapter;
+    }
   });
 });
 

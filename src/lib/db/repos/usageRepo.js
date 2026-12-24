@@ -11,6 +11,23 @@ function maskApiKey(key) {
   return trimmed.slice(0, 8) + "***" + trimmed.slice(-4);
 }
 
+// SECURITY: buckets are keyed by the full API key while counting, so look-alike keys stay
+// separate. Those property names must never leave this module (CWE-200, CWE-312).
+function redactApiKeyBuckets(byApiKey) {
+  const out = {};
+  for (const [key, bucket] of Object.entries(byApiKey)) {
+    // key is "<apiKey>|<model>|<provider>" or "local-no-key"
+    const parts = key.split("|");
+    const suffix = parts.splice(-2);
+    const masked = parts.length ? maskApiKey(parts.join("|")) : null;
+    const base = parts.length ? [masked || "local-no-key", ...suffix].join("|") : key;
+    let name = base;
+    for (let n = 2; Object.hasOwn(out, name); n++) name = `${base}#${n}`;
+    out[name] = bucket;
+  }
+  return out;
+}
+
 const PENDING_IDLE_TIMEOUT_MS = 15 * 60 * 1000;
 const ERROR_HIGHLIGHT_MS = 10 * 1000;
 const RING_CAP = 50;
@@ -694,6 +711,8 @@ export async function getUsageStats(period = "all") {
   }
 
   stats.totalRequests = Object.values(stats.byProvider).reduce((sum, p) => sum + (p.requests || 0), 0);
+  stats.byApiKey = redactApiKeyBuckets(stats.byApiKey);
+
   return stats;
 }
 
