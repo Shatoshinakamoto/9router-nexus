@@ -253,9 +253,9 @@ describe("network wallet store", () => {
     await wallet.saveSession(baseUrl, {
       id: sessionId, depositMicroUsd: 10_000, expiresAt: now + 60 * 60, receiptId: "r_good"
     });
-    wallet.noteSessionBalance(baseUrl, sessionId, 10_001);
+    await wallet.noteSessionBalance(baseUrl, sessionId, 10_001);
     expect(wallet.status().sessions["https://gw.example"].balanceMicroUsd).toBe(10_000);
-    wallet.noteSessionBalance(baseUrl, sessionId, 4_000);
+    await wallet.noteSessionBalance(baseUrl, sessionId, 4_000);
     expect(wallet.status().sessions["https://gw.example"].balanceMicroUsd).toBe(4_000);
   });
 

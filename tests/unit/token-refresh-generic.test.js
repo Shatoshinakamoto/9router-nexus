@@ -22,7 +22,10 @@ function mockFetchOnce(payload, { ok = true, status = 200 } = {}) {
 }
 
 describe("refreshAccessToken — config-driven profiles", () => {
-  beforeEach(() => { vi.clearAllMocks(); vi.resetModules(); global.fetch = originalFetch; });
+  beforeEach(async () => { vi.clearAllMocks(); vi.resetModules(); global.fetch = originalFetch;
+    // proxyFetch replaces globalThis.fetch on first import; load it before any stub is installed.
+    await import("open-sse/utils/proxyFetch.js");
+  });
   afterEach(() => { global.fetch = originalFetch; });
 
   it("iflow: Basic Auth header from clientId:clientSecret, form body keeps client_secret", async () => {
@@ -108,6 +111,10 @@ describe("Cline refresh", () => {
 
   it("uses the extension JSON refresh contract", async () => {
     const expiresAt = new Date(Date.now() + 3600 * 1000).toISOString();
+    // import first: this module graph replaces globalThis.fetch while loading
+    const { refreshTokenByProvider } = await import(
+      "open-sse/services/tokenRefresh.js"
+    );
     const fm = mockFetchOnce({
       data: {
         accessToken: "cline-acc",
@@ -115,9 +122,6 @@ describe("Cline refresh", () => {
         expiresAt,
       },
     });
-    const { refreshTokenByProvider } = await import(
-      "open-sse/services/tokenRefresh.js"
-    );
 
     const out = await refreshTokenByProvider(
       "cline",
