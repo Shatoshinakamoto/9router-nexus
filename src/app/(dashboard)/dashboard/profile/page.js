@@ -9,6 +9,7 @@ import { cn } from "@/shared/utils/cn";
 import { APP_CONFIG } from "@/shared/constants/config";
 import { getPreferredLocale } from "@/i18n/preference";
 import { LOCALE_FLAGS } from "@/shared/constants/locales";
+import { NO_PROXY, OIDC_SCOPES, PROXY_URLS, SAML_EMAIL, SAML_NAME } from "@/shared/utils/easyChoices";
 
 export default function ProfilePage() {
   const { theme, setTheme, isDark } = useTheme();
@@ -1245,6 +1246,7 @@ export default function ProfilePage() {
                         <Input
                           placeholder="email"
                           value={samlForm.samlAttributeEmail}
+                          choices={SAML_EMAIL}
                           onChange={(e) => updateSamlForm("samlAttributeEmail", e.target.value)}
                           disabled={loading || samlLoading}
                         />
@@ -1255,6 +1257,7 @@ export default function ProfilePage() {
                         <Input
                           placeholder="name"
                           value={samlForm.samlAttributeName}
+                          choices={SAML_NAME}
                           onChange={(e) => updateSamlForm("samlAttributeName", e.target.value)}
                           disabled={loading || samlLoading}
                         />
@@ -1373,6 +1376,8 @@ export default function ProfilePage() {
                       <Input
                         placeholder="openid profile email"
                         value={oidcForm.oidcScopes}
+                        choices={OIDC_SCOPES}
+                        separator=" "
                         onChange={(e) => updateOidcForm("oidcScopes", e.target.value)}
                         disabled={loading || oidcLoading}
                       />
@@ -1552,6 +1557,7 @@ export default function ProfilePage() {
                   <Input
                     placeholder="http://127.0.0.1:7897"
                     value={proxyForm.outboundProxyUrl}
+                    choices={PROXY_URLS}
                     onChange={(e) => setProxyForm((prev) => ({ ...prev, outboundProxyUrl: e.target.value }))}
                     disabled={loading || proxyLoading}
                   />
@@ -1563,6 +1569,8 @@ export default function ProfilePage() {
                   <Input
                     placeholder="localhost,127.0.0.1"
                     value={proxyForm.outboundNoProxy}
+                    choices={NO_PROXY}
+                    separator=","
                     onChange={(e) => setProxyForm((prev) => ({ ...prev, outboundNoProxy: e.target.value }))}
                     disabled={loading || proxyLoading}
                   />

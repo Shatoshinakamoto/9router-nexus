@@ -3,6 +3,7 @@
 import { useState, useEffect } from "react";
 import PropTypes from "prop-types";
 import { Badge, Button, Input, Modal, Select } from "@/shared/components";
+import { LOCAL_SERVERS } from "@/shared/utils/easyChoices";
 
 const VARIANT_CONFIG = {
   openai: {
@@ -161,6 +162,8 @@ function AddCompatibleModal({ variant, isOpen, onClose, onCreated }) {
         <Input
           label="Base URL"
           value={formData.baseUrl}
+          choices={config.type === "openai-compatible" ? LOCAL_SERVERS : undefined}
+          onPick={(c) => setFormData((f) => ({ ...f, name: f.name || c.name, prefix: f.prefix || c.prefix }))}
           onChange={(e) => setFormData({ ...formData, baseUrl: e.target.value })}
           placeholder={config.defaultBaseUrl}
           hint={config.baseUrlHint}

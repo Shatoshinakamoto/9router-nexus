@@ -25,6 +25,8 @@ import styles from "./components/KeyEditor.module.css";
 import KeyLimitFields, { limitFormFromKey, limitFormError, limitPayloadFromForm } from "./components/KeyLimitFields";
 import { KeyLimitBadge, KeyLimitMeter } from "./components/KeyLimitStatus";
 import { API_KEY_NAME_MAX_LENGTH, API_KEY_NOTE_MAX_LENGTH } from "@/shared/constants/apiKeys.js";
+import FirstSteps from "@/shared/components/FirstSteps";
+import { KEY_NAMES } from "@/shared/utils/easyChoices";
 export default function APIPageClient({ machineId }) {
   const [keys, setKeys] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -793,6 +795,8 @@ export default function APIPageClient({ machineId }) {
 
   return (
     <div className="flex flex-col gap-8">
+      <FirstSteps />
+
       {/* Endpoint Card */}
       <Card className="lg-pane">
         <h2 className="text-lg font-semibold mb-4 flex items-center gap-2">
@@ -1207,6 +1211,7 @@ export default function APIPageClient({ machineId }) {
             label="Key Name"
             maxLength={API_KEY_NAME_MAX_LENGTH}
             value={newKeyName}
+            choices={KEY_NAMES}
             onChange={(e) => setNewKeyName(e.target.value)}
             placeholder="Production Key"
           />

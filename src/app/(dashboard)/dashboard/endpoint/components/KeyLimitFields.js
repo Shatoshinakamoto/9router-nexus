@@ -13,6 +13,7 @@ import {
   KEY_EXPIRY_PRESETS,
 } from "@/shared/constants/apiKeys.js";
 import { formatLimitAmount } from "@/shared/utils/keyLimits.js";
+import { TOKEN_LIMITS, USD_LIMITS } from "@/shared/utils/easyChoices";
 
 const NO_LIMIT = "none";
 const MODE_OPTIONS = [
@@ -127,6 +128,7 @@ export default function KeyLimitFields({ value, onChange, idPrefix }) {
                 step={value.mode === "usd" ? "any" : "1"}
                 placeholder={value.mode === "usd" ? "10.00" : "1000000"}
                 value={value.amount}
+                choices={value.mode === "usd" ? USD_LIMITS : TOKEN_LIMITS}
                 onChange={(e) => set({ amount: e.target.value })}
               />
               <Select
