@@ -10,6 +10,7 @@ import {
   CAVEMAN_LEVELS,
   PONYTAIL_LEVELS,
 } from "../endpoint/endpointConstants";
+import { MILLISECONDS, PXPIPE_CHARS } from "@/shared/utils/easyChoices";
 
 const EMPTY_PRESET = { name: "", system: "", pairs: [] };
 const PROMPT_FIELD = "w-full rounded-lg border border-border bg-transparent p-2.5 text-sm focus:border-primary focus:outline-none";
@@ -1069,6 +1070,7 @@ export default function TokenSaverClient() {
             <p className="text-sm font-medium">Timeout (ms)</p>
             <Input
               value={String(headroomTimeoutMs)}
+              choices={MILLISECONDS}
               onChange={(e) => setHeadroomTimeoutMs(e.target.value)}
               onBlur={handleHeadroomTimeoutBlur}
               placeholder="3000"
@@ -1233,6 +1235,7 @@ export default function TokenSaverClient() {
             <p className="text-sm font-medium">Minimum prompt size (chars)</p>
             <Input
               value={String(pxpipeMinChars)}
+              choices={PXPIPE_CHARS}
               onChange={(e) => setPxpipeMinChars(e.target.value)}
               onBlur={handlePxpipeMinCharsBlur}
               placeholder="25000"

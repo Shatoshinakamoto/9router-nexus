@@ -7,6 +7,7 @@ import { AI_PROVIDERS } from "@/shared/constants/providers";
 import { nextConnectionName, planBulkAdd } from "@/shared/utils/bulkAdd";
 import AzureDeploymentPoolFields from "@/shared/components/AzureDeploymentPoolFields";
 import { parseAzureDeploymentNames } from "open-sse/providers/azureDeployment.js";
+import { AWS_REGIONS, AZURE_VERSIONS, OLLAMA_HOSTS, P2P_GATEWAYS, P2P_ROUTING } from "@/shared/utils/easyChoices";
 
 const BULK_PLACEHOLDER = `name1|sk-key1\nname2|sk-key2\nsk-key-only-auto-named`;
 
@@ -333,6 +334,7 @@ export default function AddApiKeyModal({ isOpen, provider, providerName, isCompa
             <Input
               label="Ollama Host URL"
               value={formData.ollamaHostUrl}
+              choices={OLLAMA_HOSTS}
               onChange={(e) => setFormData({ ...formData, ollamaHostUrl: e.target.value })}
               placeholder="http://localhost:11434"
               className="flex-1"
@@ -349,12 +351,15 @@ export default function AddApiKeyModal({ isOpen, provider, providerName, isCompa
             <Input
               label="Gateway URL"
               value={formData.p2pGatewayUrl}
+              choices={P2P_GATEWAYS}
               onChange={(e) => setFormData({ ...formData, p2pGatewayUrl: e.target.value })}
               placeholder="http://127.0.0.1:8080"
             />
             <Input
               label="Routing defaults (optional)"
               value={formData.p2pSelector}
+              choices={P2P_ROUTING}
+              separator=","
               onChange={(e) => setFormData({ ...formData, p2pSelector: e.target.value })}
               placeholder="tier=apex,engine=nexus-native,trust=trusted"
             />
@@ -490,6 +495,7 @@ export default function AddApiKeyModal({ isOpen, provider, providerName, isCompa
               <Input
                 label="Region"
                 value={bedrockData.region}
+                choices={AWS_REGIONS}
                 onChange={(e) => setBedrockData({ ...bedrockData, region: e.target.value })}
                 placeholder="us-east-1"
               />
@@ -539,6 +545,7 @@ export default function AddApiKeyModal({ isOpen, provider, providerName, isCompa
               <Input
                 label="API Version"
                 value={azureData.apiVersion}
+                choices={AZURE_VERSIONS}
                 onChange={(e) => setAzureData({ ...azureData, apiVersion: e.target.value })}
                 placeholder="2024-10-01-preview"
               />

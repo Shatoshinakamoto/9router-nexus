@@ -17,6 +17,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { Card, Button, Input, Select, Toggle, ConfirmModal } from "@/shared/components";
+import { SPEND_PER_DAY, SPEND_PER_REQUEST } from "@/shared/utils/easyChoices";
 
 const MICRO = 1_000_000;
 const toUsd = (micro) => (Number(micro || 0) / MICRO).toFixed(2);
@@ -209,8 +210,8 @@ export default function NetworkWalletClient() {
             description="When off, every paid request is refused before anything is signed."
           />
           <div className="grid grid-cols-1 gap-3 md:grid-cols-4">
-            <Input label="Max per request (USD)" value={caps.perRequest} onChange={(e) => setCaps({ ...caps, perRequest: e.target.value })} />
-            <Input label="Max per day (USD)" value={caps.perDay} onChange={(e) => setCaps({ ...caps, perDay: e.target.value })} />
+            <Input label="Max per request (USD)" value={caps.perRequest} choices={SPEND_PER_REQUEST} onChange={(e) => setCaps({ ...caps, perRequest: e.target.value })} />
+            <Input label="Max per day (USD)" value={caps.perDay} choices={SPEND_PER_DAY} onChange={(e) => setCaps({ ...caps, perDay: e.target.value })} />
             <Input label="Stop paying after (optional)" type="date" value={caps.expires} onChange={(e) => setCaps({ ...caps, expires: e.target.value })} />
             <Input label="Session deposit (USD, 0 = off)" value={caps.deposit} onChange={(e) => setCaps({ ...caps, deposit: e.target.value })} />
           </div>

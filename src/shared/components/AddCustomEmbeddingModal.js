@@ -3,6 +3,7 @@
 import { useState, useEffect } from "react";
 import PropTypes from "prop-types";
 import { Modal, Input, Button, Badge } from "@/shared/components";
+import { EMBEDDING_SERVERS } from "@/shared/utils/easyChoices";
 
 const DEFAULT_BASE_URL = "https://api.openai.com/v1";
 
@@ -127,6 +128,8 @@ export default function AddCustomEmbeddingModal({ isOpen, onClose, onCreated, on
         <Input
           label="Base URL"
           value={formData.baseUrl}
+          choices={EMBEDDING_SERVERS}
+          onPick={(c) => setFormData((f) => ({ ...f, name: f.name || c.name, prefix: f.prefix || c.prefix }))}
           onChange={(e) => setFormData({ ...formData, baseUrl: e.target.value })}
           placeholder="https://api.voyageai.com/v1"
           hint="Most embedding APIs are OpenAI-compatible: Voyage, Cohere, Jina, Mistral, Together..."
