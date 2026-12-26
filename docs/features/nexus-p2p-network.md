@@ -28,6 +28,7 @@ flowchart LR
 | `open-sse/services/nexusP2p.js` | selector parser, header mapping, gateway URL rules, catalogue (`/v1/models`, `/v1/combos`) |
 | `open-sse/executors/nexus-p2p.js` | executor: URL, body model, headers, local 400 on bad input |
 | `open-sse/providers/registry/nexus-p2p.js` | provider entry (aliases `p2p`, `nexus-network`) |
+| `open-sse/services/nexusAgentRuns.js`, `src/sse/handlers/nexusAgentRuns.js`, `src/app/api/v1/agents/runs/` | agent runs: request rules, handler, routes |
 | `src/app/api/providers/[id]/models/route.js` | live catalogue from the gateway, tiers shown in names |
 | `src/app/api/providers/validate/route.js` | "Check" button: `GET {gateway}/v1/models` with the key |
 | `src/app/(dashboard)/dashboard/providers/[id]/AddApiKeyModal.js` | Gateway URL + routing defaults fields |
@@ -107,6 +108,53 @@ Other examples: `nexus-p2p/combo:auto` (gateway's own combo), `nexus-p2p/llama3.
    When the first answers 429 (limit) or 402 (no quota left), 9Router sends the same request to the network. Your
    prompt then reaches a peer: add `,trust=trusted` or `,trust=private` to the network model if that matters.
 
+9. **Start agent runs (NSR-7).** An agent run is a model that works on a gateway project in several steps with the
+   project's tools. See below.
+
+### Agent runs
+
+The gateway must have agent runs on (`GATEWAY_AGENT_RUNS`) and hold the project; the connection's gateway key needs
+access to it. API only, there is no dashboard page for runs.
+
+```bash
+curl http://localhost:20128/v1/agents/runs -H "Authorization: Bearer $NINEROUTER_KEY" -H "Content-Type: application/json" \
+  -d '{"project_id":"<project id>","model":"nexus-p2p/qwen2.5:7b#trust=trusted","tools":["read_file"],
+       "messages":[{"role":"user","content":"Summarize README.md"}]}'
+```
+
+| Route (under `/v1/agents/runs`) | Use |
+|---|---|
+| `POST` (no id) | start; answers 202 with the run's `id` |
+| `GET` (no id), `?limit=1..200` | your runs, newest first; `incomplete: true` when a gateway did not answer |
+| `GET /{id}` | state, token use and, at the end, `result` |
+| `GET /{id}/events` | event stream; continue with `Last-Event-ID` or `?after=` |
+| `GET /{id}/tools`, `GET /{id}/artifacts` | tool calls and their outcome; files the run kept |
+| `GET /{id}/approvals`, `POST /{id}/approvals` | the write call that waits, and your decision (`approval_id`, `decision`, `arguments_sha256`) |
+| `POST /{id}/cancel` | stop the run (send `Content-Type: application/json`) |
+
+- **Fields:** `project_id`, `model`, `messages`, `tools`, `bundle`, `max_steps`, `max_tool_calls`, `timeout_s`,
+  `approval_timeout_s`, `keep_artifacts`, `temperature`, `max_tokens`, `context`, `os`, `licence`; their meaning is in the
+  gateway's `docs/features/agent-runs.md`. Anything else is a 400.
+- **Selector:** `trust` and `engine` (`auto`, `ollama`, `nexus-proxy`). The gateway picks the tier of a run itself, so
+  `tier`, `route`, `mode` and `distributed` are refused, also when they come from the connection's routing defaults.
+- **Log and usage:** 9Router follows each run in the background, writes a `NEXUS-RUN run=… #7 tool.started` line per
+  event, and counts the tokens in Usage and against the key's limits when the run ends. This uses one of the four event
+  streams the gateway allows per key. A run that ends while 9Router is off is counted when its client next asks for it.
+- **Several gateways:** connections are tried in order until one knows the project.
+
+**Security of agent runs**
+
+| Threat | Control | Reference |
+|---|---|---|
+| Client A reads, approves or stops client B's run (the gateway sees one key for all) | 9Router stores who started a run; everyone else gets the same 404 as for an unknown id | CWE-639, OWASP API1 |
+| Client uses the accounts or runs that belong to the shared gateway key | `connectors`, `connector_*`, `tool_shares`, `parent_run` and `spawn_agent` are refused | CWE-441 |
+| Another website starts or approves a run through the browser | no CORS headers, `application/json` required | CWE-352 |
+| Prompts, answers or file text in the log | only run id, event number and checked event name are written | CWE-532, CWE-117 |
+| Paused or expired key | refused, also where 9Router doesn't require keys | NIST AC-3 |
+
+**SECURITY note:** everyone who uses 9Router without a key on this machine counts as one client, so they share their runs
+and can approve each other's file changes. Turn on *Require API key* and give each client its own key if that matters.
+
 ## Dependencies
 
 No new packages. Uses Node's `URL` and `fetch`. CVE check: not applicable (no dependency change, 2026-12-19).
@@ -118,7 +166,10 @@ No new packages. Uses Node's `URL` and `fetch`. CVE check: not applicable (no de
 - **A list of tiers (`tier=mid|apex`) is ignored by a gateway whose operator left engine routing off**: the request may
   then run on any tier (seen 2026-12-26). One tier is always kept. The request details show the tier that answered.
 - `auto` can't be used on a *Paid* connection: the gateway refuses it (400), because the price depends on the model.
-- Agent runs through 9Router (NSR-7) and signing in to the gateway instead of pasting a key (NSR-8) are not built.
+- Signing in to the gateway instead of pasting a key (NSR-8) is not built.
+- Agent runs are not paid from the Network Wallet. 9Router remembers the newest 1,000 runs; older ones answer 404.
+- A key's spending limit is checked when a run starts, and its tokens are counted at the end, so one run can pass the
+  limit. Bound it with `max_steps`, `max_tokens` and `timeout_s`.
 - A client `X-P2P-Route: custom:...` header keeps only the tier names of each step, not per-step lanes.
 - LAN gateways over plain `http` are refused by design; put them behind TLS.
 - Paid jobs: see `docs/features/network-wallet.md` (NSR-32). Solana/Sui payments are not built yet (NSR-36).
@@ -139,7 +190,10 @@ the fallback from a cloud provider's 429 and 402 to a local test server that pla
 against the nexus-p2p-network gateway (its own code over HTTP, with simulated nodes; branch of its PR 825): the model
 list showed `auto` and `combo:fast`; `auto`, `auto#tier=edge`, `combo:fast`, `combo:auto` and `tiny:1b#tier=edge`
 answered with the right model and tier in the request log; `good:8b#tier=edge` was refused (503) as no node fits.
-Full suite: 5370 pass / 38 fail, the same 38 as on the unchanged `master`.
+Agent runs (NSR-7): `npx vitest run unit/nexus-agent-runs.test.js`, 18 tests pass. By hand against the gateway's own
+code with simulated nodes: a run through a running 9Router (`next dev`) with its events, log lines and answer; and a
+`write_file` call that waited, was refused to another client (404) and went on after its owner approved it.
+Full suite before the agent runs were added: 5370 pass / 38 fail, the same 38 as on the unchanged `master`.
 
 2026-12-19: `tests/unit/nexus-p2p-provider.test.js` (30 tests, incl. a real HTTP round trip to a local server that
 records the gateway request). Full suite 2026-12-19: 5291 pass / 51 fail, no test that passed before
