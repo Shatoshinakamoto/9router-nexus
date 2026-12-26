@@ -1,5 +1,6 @@
 // go test -json: keep the summary and every output line of a failed test
-// verbatim. Upstream keeps at most 5 lines per failure and truncates them;
+// verbatim, and of any test left without a verdict when its package failed
+// (a crash, os.Exit or timeout stops it before its own "fail" event). Upstream keeps at most 5 lines per failure and truncates them;
 // this port never truncates failure output.
 const TEST_ACTIONS = new Set(["run", "pause", "cont", "pass", "bench", "fail", "output", "skip", "start", "build-output", "build-fail"]);
 
@@ -45,6 +46,8 @@ export function goTest(input) {
       packages.set(key, {
         pass: 0, fail: 0, skip: 0,
         failedTests: [],
+        finishedTests: new Set(),
+        testsWithOutput: new Set(),
         packageOutput: [],
         buildErrors: [],
         buildFailed: false,
@@ -79,12 +82,14 @@ export function goTest(input) {
         const key = `${event.Package || "unknown"}\0${event.Test}`;
         if (!outputsByTest.has(key)) outputsByTest.set(key, []);
         outputsByTest.get(key).push(event.Output.trimEnd());
+        pkg.testsWithOutput.add(event.Test);
       } else if (event.Output.trim()) {
         pkg.packageOutput.push(event.Output.trimEnd());
       }
       continue;
     }
 
+    if (event.Test && ["pass", "skip", "fail"].includes(event.Action)) pkg.finishedTests.add(event.Test);
     if (event.Action === "pass" && event.Test) { pkg.pass++; continue; }
     if (event.Action === "skip" && event.Test) { pkg.skip++; continue; }
     if (event.Action !== "fail") continue;
@@ -150,6 +155,17 @@ export function goTest(input) {
       for (const line of outputsByTest.get(`${name}\0${test}`) || []) {
         out.push(`     ${line.trim()}`);
       }
+    }
+  }
+
+  // Tests that printed something but never finished, in packages that failed: this is
+  // often the only trace of what went wrong.
+  for (const [name, pkg] of packages) {
+    if (!pkg.packageFailed && pkg.fail === 0) continue;
+    for (const test of pkg.testsWithOutput) {
+      if (pkg.finishedTests.has(test)) continue;
+      out.push(`\n${compactPackage(name)} [no result] ${test}`);
+      for (const line of outputsByTest.get(`${name}\0${test}`)) out.push(`     ${line.trim()}`);
     }
   }
 

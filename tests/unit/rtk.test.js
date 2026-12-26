@@ -434,7 +434,8 @@ describe("RTK filters (extras)", () => {
     expect(out).toContain("40 files in 2 dirs:");
     expect(out).toContain("src/a/ (30):");
     expect(out).toContain("src/b/ (10):");
-    expect(out).toMatch(/\+\d+/);
+    // Every name stays: the model has no way to ask for a dropped one.
+    for (let i = 0; i < 30; i++) expect(out).toContain(`f${i}.js`);
     expect(out.length).toBeLessThan(input.length);
   });
 });

@@ -60,8 +60,10 @@ export function detectFilter(text) {
   const first5 = nonEmpty.slice(0, 5);
   if (first5.some(isGrepLine)) return grep;
 
-  // Rust find rule: ALL non-empty lines path-like (no ':'), >=3 lines
-  if (nonEmpty.length >= 3 && nonEmpty.every(isPathLike)) return find;
+  // Rust find rule: ALL non-empty lines path-like, >=3 lines. The window is only a cheap
+  // first test: a file read with `cat` can open with 1 KB of import lines, so the whole
+  // text must be paths before it may be regrouped.
+  if (nonEmpty.length >= 3 && nonEmpty.every(isPathLike) && isPathList(text)) return find;
 
   // Tree: contains box-drawing glyphs typical of `tree` command
   if (RE_TREE_GLYPH.test(head)) return tree;
@@ -96,6 +98,17 @@ function isGrepLine(line) {
   return /^\d+$/.test(lineno);
 }
 
+// Characters and sequences that mark a line as source code, not a path: `//` comments,
+// quotes, statement and markup punctuation. Brackets and parentheses stay allowed because
+// Next.js routes use them (`app/(dashboard)/[id]/page.tsx`). One linear scan, no
+// backtracking (CWE-1333).
+const RE_NOT_A_PATH = /\/\/|[;={}"'`<>*|]/;
+
+/**
+ * Whether one line looks like a path printed by find / ls / git ls-files.
+ * @param {string} line a non-empty output line
+ * @returns {boolean} false when in doubt, which leaves the output untouched
+ */
 function isPathLike(line) {
   const t = line.trim();
   if (t.length === 0) return false;
@@ -104,8 +117,21 @@ function isPathLike(line) {
   // colons (e.g. "C:\path\file.js:10") are tolerated, matching grep-style
   // suffixes on Windows dumps.
   if (/^[A-Za-z]:[\\/]/.test(t)) return true;
-  if (t.includes(":")) return false;
-  return t.startsWith(".") || t.startsWith("/") || t.includes("/");
+  if (t.includes(":") || RE_NOT_A_PATH.test(t)) return false;
+  // Indented lines are nested text; path tools print from column 0.
+  if (/^\s/.test(line)) return false;
+  if (/^(\.{0,2}\/|\.{1,2}$)/.test(t)) return true;
+  // A relative path with spaces cannot be told from prose or an import statement.
+  return t.includes("/") && !/\s/.test(t);
+}
+
+/**
+ * Whether every non-empty line of the full output is a path.
+ * @param {string} text complete tool output (at most RAW_CAP)
+ * @returns {boolean}
+ */
+function isPathList(text) {
+  return text.split("\n").every((l) => l.trim().length === 0 || isPathLike(l));
 }
 
 function isMostlyPorcelain(head) {

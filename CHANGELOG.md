@@ -8,6 +8,11 @@
 - **Network Wallet**: pay on Solana too (NSR-36) — an Ed25519 key derived from the wallet secret (HKDF, own address on the page) signs the x402 exact SVM transfer (ComputeBudget + `TransferChecked` + quote-id Memo, facilitator pays the fee); blockhash from `NEXUS_SOLANA_RPC_URL` (https only). Off until Solana is ticked in the allowed chains. Sui stays unpaid until x402 has a Sui scheme.
 - **Network Wallet**: prepaid sessions (NSR-33d) — a connection set to *Prepaid session* pays one deposit (set on the Network Wallet page, $0.01–$10, counted against the daily cap) to open a session on the gateway, then draws many jobs from it with no chain payment per job; every job carries `X-P2P-Budget: max=<per-request cap>`; a used-up or expired session is closed (unused balance recorded for a refund by the gateway) and a new one opened once. Request details show "Prepaid session" and the balance left.
 
+## Fixes
+- **Token Saver (RTK)**: source code read with a shell command is no longer mistaken for a file list. A file whose first kilobyte had a `/` and no `:` on every line (import lists, line comments) was sorted, regrouped and cut to 20 entries, so the model saw a fraction of it. The whole output must now look like paths, and code punctuation rules it out.
+- **Token Saver (RTK)**: `find` and search lists keep every file name; they were cut at 10 names per folder and 20 folders with no way to get the rest. Lists are still grouped by folder, so the saving on long lists is smaller.
+- **Token Saver (RTK)**: `go test -json` keeps the output of tests that never finished because their package crashed or timed out.
+
 # v0.6.3 (2026-12-15)
 
 ## Features

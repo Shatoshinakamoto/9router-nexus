@@ -12,8 +12,6 @@ export const GIT_LOG_MAX_LINES = 200;          // gitLog line cap
 
 // Rust pipe_cmd.rs parity caps
 export const GREP_PER_FILE_MAX = 10;           // match rust: matches.iter().take(10)
-export const FIND_PER_DIR_MAX = 10;            // match rust: files.iter().take(10)
-export const FIND_TOTAL_DIR_MAX = 20;          // match rust: dirs.iter().take(20)
 
 // git status is never capped: upstream's pipe formatter keeps every file line
 // (src/cmds/git/git_cmd.rs format_status_output).
@@ -33,9 +31,7 @@ export const LS_NOISE_DIRS = [
 // tree filter matches upstream filter_tree_output: no line cap, only the
 // trailing "N directories, M files" summary is removed.
 
-// Cursor Glob "Result of search in '...' (total N files):" list
-export const SEARCH_LIST_PER_DIR_MAX = 10;
-export const SEARCH_LIST_TOTAL_DIR_MAX = 20;
+// find and search-list have no caps: they regroup paths and keep every name.
 
 // Smart truncate (port of filter.rs smart_truncate fallback)
 export const SMART_TRUNCATE_HEAD = 120;        // lines kept from top
