@@ -101,7 +101,7 @@ Other examples: `nexus-p2p/combo:auto` (gateway's own combo), `nexus-p2p/llama3.
 
    ```
    openai/<your model>
-   nexus-p2p/qwen2.5:7b#tier=mid|apex
+   nexus-p2p/qwen2.5:7b#tier=mid
    ```
 
    When the first answers 429 (limit) or 402 (no quota left), 9Router sends the same request to the network. Your
@@ -115,6 +115,8 @@ No new packages. Uses Node's `URL` and `fetch`. CVE check: not applicable (no de
 
 - The engine kind of a **streamed** answer is not recorded (it arrives in the last stream chunk); job id and
   served model are.
+- **A list of tiers (`tier=mid|apex`) is ignored by a gateway whose operator left engine routing off**: the request may
+  then run on any tier (seen 2026-12-26). One tier is always kept. The request details show the tier that answered.
 - `auto` can't be used on a *Paid* connection: the gateway refuses it (400), because the price depends on the model.
 - Agent runs through 9Router (NSR-7) and signing in to the gateway instead of pasting a key (NSR-8) are not built.
 - A client `X-P2P-Route: custom:...` header keeps only the tier names of each step, not per-step lanes.
@@ -133,8 +135,11 @@ No new packages. Uses Node's `URL` and `fetch`. CVE check: not applicable (no de
 ## Test evidence
 
 2026-12-26 (NSR-4, NSR-6): `cd tests && npx vitest run unit/nexus-p2p-provider.test.js`, 41 tests pass, among them
-the fallback from a cloud provider's 429 and 402 to a local test server that plays the gateway. Not yet tried
-against a running nexus-p2p-network gateway.
+the fallback from a cloud provider's 429 and 402 to a local test server that plays the gateway. Also tried by hand
+against the nexus-p2p-network gateway (its own code over HTTP, with simulated nodes; branch of its PR 825): the model
+list showed `auto` and `combo:fast`; `auto`, `auto#tier=edge`, `combo:fast`, `combo:auto` and `tiny:1b#tier=edge`
+answered with the right model and tier in the request log; `good:8b#tier=edge` was refused (503) as no node fits.
+Full suite: 5370 pass / 38 fail, the same 38 as on the unchanged `master`.
 
 2026-12-19: `tests/unit/nexus-p2p-provider.test.js` (30 tests, incl. a real HTTP round trip to a local server that
 records the gateway request). Full suite 2026-12-19: 5291 pass / 51 fail, no test that passed before
