@@ -17,9 +17,11 @@ import {
   networkInfoFromHeaders,
   servedEngineOf,
   normalizeNexusP2pModels,
+  fetchNexusP2pCatalogue,
 } from "open-sse/services/nexusP2p.js";
 import { getExecutor } from "open-sse/executors/index.js";
 import { PROVIDERS } from "open-sse/config/providers.js";
+import { handleComboChat } from "open-sse/services/combo.js";
 
 describe("nexus-p2p selector", () => {
   it("splits model and selector on #", () => {
@@ -38,6 +40,7 @@ describe("nexus-p2p selector", () => {
 
   it("keeps auto/mixed engines out of route steps (gateway refuses them there)", () => {
     expect(selectorToHeaders(parseSelector("tier=edge,engine=auto"))).toEqual({
+      "X-P2P-Cluster": "edge",
       "X-P2P-Route": "custom:edge",
       "X-P2P-Engine-Policy": "auto",
     });
@@ -93,7 +96,6 @@ describe("nexus-p2p selector", () => {
   it("reads client X-P2P-Route custom steps as tiers and refuses repeats / bad values", () => {
     expect(selectorFromClientHeaders({ "x-p2p-route": "custom:mid/ollama,apex" })).toEqual({ tiers: ["mid", "apex"] });
     expect(() => selectorFromClientHeaders({ "x-p2p-trust": ["public", "private"] })).toThrow(NexusP2pSelectorError);
-    expect(() => selectorFromClientHeaders({ "x-p2p-cluster": "apex" })).toThrow(NexusP2pSelectorError);
     expect(() => selectorFromClientHeaders({ "x-p2p-route": "ladder" })).toThrow(NexusP2pSelectorError);
   });
 });
@@ -161,6 +163,36 @@ describe("nexus-p2p executor (real HTTP round trip)", () => {
     expect(got.headers["x-p2p-route"]).toBe("custom:apex/nexus-native");
     expect(got.headers["x-p2p-engine-policy"]).toBe("nexus-native");
     expect(got.headers["x-p2p-trust"]).toBe("trusted");
+    expect(got.headers["x-p2p-cluster"]).toBe("apex"); // one tier also works on a gateway without engine routing
+  });
+
+  // NSR-6: a 9Router combo can end in a network model, so work goes on when a cloud key has no quota left.
+  it.each([
+    [429, "Rate limit reached for requests per day"],
+    [402, "You exceeded your current quota, please check your plan and billing details"],
+  ])("a combo falls back from a cloud provider (%i) to the network", async (status, message) => {
+    seen = [];
+    const models = ["openai/gpt-x", "nexus-p2p/qwen2.5:7b#tier=mid"];
+    const tried = [];
+    const body = { messages: [{ role: "user", content: "hi" }], stream: false };
+    const response = await handleComboChat({
+      body, models, comboName: "cloud-then-network", comboStrategy: "fallback", log: { info() {}, warn() {} },
+      handleSingleModel: async (b, m) => {
+        tried.push(m);
+        if (!m.startsWith("nexus-p2p/")) return Response.json({ error: { message } }, { status });
+        const model = m.slice("nexus-p2p/".length);
+        const r = await getExecutor("nexus-p2p").execute({
+          model, body: { ...b, model }, stream: false, credentials: { apiKey: "k", providerSpecificData: { baseUrl: base } },
+        });
+        return r.response;
+      },
+    });
+    expect(response.status).toBe(200);
+    expect((await response.json()).choices[0].message.content).toBe("ok");
+    expect(tried).toEqual(models);
+    expect(seen).toHaveLength(1);
+    expect(seen[0].body.model).toBe("qwen2.5:7b");
+    expect(seen[0].headers["x-p2p-cluster"]).toBe("mid");
   });
 
   it("keeps allow-listed served-by facts for the request log (NSR-3)", async () => {
@@ -207,6 +239,52 @@ describe("nexus-p2p served-by facts (NSR-3)", () => {
     expect(networkInfoFromHeaders(undefined, { paid: { status: "paid" } })).toEqual({ paid: { status: "paid" } });
     expect(servedEngineOf({ served_model_engine: "<script>" })).toBe(undefined);
     expect(servedEngineOf(null)).toBe(undefined);
+  });
+});
+
+describe("nexus-p2p gateway combos and auto (NSR-4)", () => {
+  const models = { data: [{ id: "m1", p2p: { clusters: ["mid"] } }] };
+  const reply = (combos) => async (url, opts) => {
+    expect(opts.redirect).toBe("error");
+    expect(opts.headers.Authorization).toBe("Bearer k");
+    return url.endsWith("/v1/combos") ? combos() : Response.json(models);
+  };
+  const ids = async (combos) => (await fetchNexusP2pCatalogue("http://gw", "k", reply(combos))).models.map((r) => r.id);
+
+  it("lists the gateway's combos and auto", async () => {
+    const { models: rows } = await fetchNexusP2pCatalogue("http://gw", "k", reply(() => Response.json({ data: [
+      { id: "combo:fast", models: 2, description: "<img src=x onerror=alert(1)>" }, { id: "combo:fast", models: 1 },
+      { id: "combo:<b>", models: 1 }, { id: "fast" }, null, { id: "combo:one", models: 1 },
+    ] })));
+    expect(rows[0].id).toBe("auto");
+    expect(rows.find((r) => r.id === "combo:fast").name).toBe("Gateway combo fast (2 models)");
+    expect(rows.find((r) => r.id === "combo:one").name).toBe("Gateway combo one (1 model)");
+    expect(rows.filter((r) => r.id.startsWith("combo:") && !r.virtual).map((r) => r.id)).toEqual(["combo:fast", "combo:one", "combo:auto"]);
+    expect(JSON.stringify(rows)).not.toContain("<");
+  });
+
+  it("still lists the models of an older or broken gateway", async () => {
+    for (const bad of [
+      () => new Response("", { status: 404 }), () => new Response("not json"), () => { throw new Error("down"); }, () => Response.json([]),
+    ]) expect(await ids(bad)).toContain("m1");
+    expect(await ids(() => new Response("", { status: 404 }))).not.toContain("auto"); // an old gateway doesn't know it
+  });
+
+  it("reports a refused model list", async () => {
+    const r = await fetchNexusP2pCatalogue("http://gw", "k", async () => new Response("", { status: 401 }));
+    expect(r).toEqual({ error: "Failed to fetch models: 401", status: 401 });
+  });
+
+  it("reads one tier from X-P2P-Cluster and refuses a list there", () => {
+    expect(selectorFromClientHeaders({ "x-p2p-cluster": "mid" })).toEqual({ tiers: ["mid"] });
+    for (const bad of ["mid|apex", "mid,trust=public", "a b", "x".repeat(33)]) {
+      expect(() => selectorFromClientHeaders({ "x-p2p-cluster": bad })).toThrow(NexusP2pSelectorError);
+    }
+  });
+
+  it("keeps the served model and tier for the request log (NSR-13)", () => {
+    const h = new Headers({ "x-p2p-served-model": "good:8b", "x-p2p-served-tier": "mid" });
+    expect(networkInfoFromHeaders(h)).toEqual({ servedModel: "good:8b", servedTier: "mid" });
   });
 });
 
