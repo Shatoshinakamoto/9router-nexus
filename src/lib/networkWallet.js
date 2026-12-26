@@ -5,32 +5,35 @@
  * spend, their spending rules ("passport": on/off, per-request cap, per-day cap, expiry, ranked chains), the payment
  * key they pinned for each gateway, and a list of what was spent (with the gateway's signed receipts).
  *
- * Storage: DATA_DIR/network-wallet.json (0600). The spending key inside is encrypted with AES-256-GCM under a
- * random 32-byte key in DATA_DIR/network-wallet.key (0600). Both live outside the SQLite database on purpose, so
+ * Storage: DATA_DIR/network-wallet.json (0600 / private Windows DACL). The spending key inside is encrypted with AES-256-GCM under a
+ * random 32-byte key in DATA_DIR/network-wallet.key (0600 / private Windows DACL). Both live outside the SQLite database on purpose, so
  * database backups and cloud sync never carry the wallet. Neither file is ever sent anywhere.
  *
  * Trust boundaries: callers are the dashboard API (authenticated, see dashboardGuard) and the nexus-p2p executor.
  *
  * Security:
  *   - CWE-312 / NIST SC-28: key encrypted at rest (AES-256-GCM, random 96-bit IV, auth tag checked on read).
- *   - CWE-732: files created 0600; the key file must be a regular file.
+ *   - CWE-732: files created 0600 on POSIX and restricted via explicit NTFS DACLs (current user + SYSTEM only, inheritance disabled) on Windows; the key file must be a regular file.
  *   - CWE-532: the secret key is never returned by status(), never logged.
- *   - CWE-362: spend checks and reservations run under one in-process lock, so two parallel requests can not
- *     both pass the daily cap.
+ *   - CWE-362: spend checks and reservations run under both an in-process queue and an exclusive NETWORK_WALLET_DIR lockfile (`network-wallet.lock`), so parallel requests across workers cannot both pass the daily cap.
  *   - CWE-20: passport values and pins are allow-list validated.
  *   - NSR-33d prepaid sessions: the open session per gateway (id, deposit, last balance, expiry) is kept here too;
  *     a deposit is reserved against the daily cap like any payment, and session ids are allow-listed.
- * Dependencies: node:crypto, node:fs; @noble/curves 2.5.1 (secp256k1 key generation) via nexusPay.evmAddress.
+ * Dependencies: node:crypto, node:fs, node:child_process; @noble/curves 2.5.1 (secp256k1 key generation) via nexusPay.evmAddress.
  */
 import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
+import { execFileSync } from "node:child_process";
 import { getDataDir } from "@/lib/dataDir.js";
 import { evmAddress, utcDay, WALLET_CHAINS, checkPassport, SESSION_DEPOSIT_MIN, SESSION_DEPOSIT_MAX } from "open-sse/services/nexusPay.js";
 import { solanaAddress } from "open-sse/services/nexusPaySolana.js";
 
 const WALLET_FILE = "network-wallet.json";
 const KEY_FILE = "network-wallet.key";
+const LOCK_FILE = "network-wallet.lock";
+const LOCK_TIMEOUT_MS = 10_000;
+const LOCK_STALE_MS = 30_000;
 const MAX_SPENDS = 1000;
 const MAX_PINS = 64;
 const MAX_MICRO = 1_000_000_000_000; // 1,000,000 USD; caps above this are refused as typos
@@ -47,10 +50,118 @@ export const DEFAULT_PASSPORT = Object.freeze({
 });
 const SESSION_ID = /^ps_[0-9a-f]{32}$/;
 
+let cachedWinSid = null;
+const securedDirs = new Set();
+
+function windowsSystemExe(name) {
+  return path.join(process.env.SystemRoot || "C:\\Windows", "System32", name);
+}
+
+function windowsUserSid() {
+  if (cachedWinSid) return cachedWinSid;
+  const out = execFileSync(windowsSystemExe("whoami.exe"), ["/user", "/fo", "csv", "/nh"], {
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "pipe"],
+    windowsHide: true,
+    timeout: 5000,
+  });
+  const match = /S-1-\d+(?:-\d+)+/.exec(out);
+  if (!match) throw new Error("Could not determine Windows user SID for wallet ACL");
+  cachedWinSid = match[0];
+  return cachedWinSid;
+}
+
+function restrictWindowsDacl(targetPath, { isDir = false } = {}) {
+  if (process.platform !== "win32") return;
+  const sid = windowsUserSid();
+  const perm = isDir ? "(OI)(CI)(F)" : "(F)";
+  execFileSync(
+    windowsSystemExe("icacls.exe"),
+    [targetPath, "/inheritance:r", "/grant:r", `*${sid}:${perm}`, `*S-1-5-18:${perm}`],
+    { stdio: ["ignore", "pipe", "pipe"], windowsHide: true, timeout: 5000 }
+  );
+}
+
+function ensurePrivateDir(directory) {
+  fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
+  if (process.platform !== "win32") return;
+  const st = fs.statSync(directory);
+  const key = `${directory}\0${st.dev}\0${st.ino}`;
+  if (securedDirs.has(key)) return;
+  restrictWindowsDacl(directory, { isDir: true });
+  securedDirs.add(key);
+}
+
+function isPidAlive(pid) {
+  if (!Number.isSafeInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return err?.code === "EPERM";
+  }
+}
+
+function tryBreakStaleLock(lockFile) {
+  let stat;
+  try {
+    stat = fs.lstatSync(lockFile);
+  } catch {
+    return;
+  }
+  if (stat.isSymbolicLink() || !stat.isFile()) {
+    throw new Error("network-wallet.lock must be a regular file");
+  }
+  const ageMs = Date.now() - stat.mtimeMs;
+  if (ageMs < 1000) return;
+  let pid = 0;
+  try {
+    const raw = fs.readFileSync(lockFile, "utf8").trim();
+    pid = Number.parseInt(raw.split(/\s+/)[0], 10);
+  } catch { /* ignore transient read error */ }
+  if (ageMs > LOCK_STALE_MS || (Number.isSafeInteger(pid) && pid > 0 && !isPidAlive(pid))) {
+    try { fs.unlinkSync(lockFile); } catch { /* another waiter won cleanup */ }
+  }
+}
+
+async function acquireDirLock(directory) {
+  ensurePrivateDir(directory);
+  const lockFile = path.join(directory, LOCK_FILE);
+  const deadline = Date.now() + LOCK_TIMEOUT_MS;
+  while (true) {
+    try {
+      const fd = fs.openSync(lockFile, "wx", 0o600);
+      try {
+        fs.writeFileSync(fd, `${process.pid}\n`);
+      } finally {
+        fs.closeSync(fd);
+      }
+      return lockFile;
+    } catch (err) {
+      if (err?.code !== "EEXIST") throw err;
+      tryBreakStaleLock(lockFile);
+      if (Date.now() >= deadline) {
+        throw Object.assign(new Error("Timed out waiting for the network wallet lock."), {
+          code: "nexus_pay_wallet_busy",
+          status: 503,
+        });
+      }
+      await new Promise((r) => setTimeout(r, 10 + crypto.randomInt(15)));
+    }
+  }
+}
+
 let lock = Promise.resolve();
-/** Run fn while holding the wallet lock (serializes read-check-write; CWE-362). */
+/** Run fn while holding the in-process queue and exclusive NETWORK_WALLET_DIR lockfile (CWE-362). */
 function withLock(fn) {
-  const run = lock.then(fn, fn);
+  const run = lock.then(async () => {
+    const lockFile = await acquireDirLock(dir());
+    try {
+      return await fn();
+    } finally {
+      try { fs.unlinkSync(lockFile); } catch { /* best-effort lock release */ }
+    }
+  });
   lock = run.then(() => undefined, () => undefined);
   return run;
 }
@@ -65,10 +176,10 @@ function syncDirectory(directory) {
   try { fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
 }
 
-// Atomic, durable replacement: write a same-directory exclusive temp file, fsync it, rename, then fsync the parent.
+// Atomic, durable replacement: write a same-directory exclusive temp file, fsync it, restrict ACLs, rename, then fsync the parent.
 function writePrivate(file, data) {
   const directory = path.dirname(file);
-  fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
+  ensurePrivateDir(directory);
   const tmp = `${file}.${crypto.randomBytes(12).toString("hex")}.tmp`;
   const bytes = Buffer.isBuffer(data) ? data : Buffer.from(String(data), "utf8");
   let renamed = false;
@@ -85,9 +196,17 @@ function writePrivate(file, data) {
     } finally {
       fs.closeSync(fd);
     }
-    fs.renameSync(tmp, file);
+    restrictWindowsDacl(tmp);
+    for (let attempt = 0; ; attempt++) {
+      try {
+        fs.renameSync(tmp, file);
+        break;
+      } catch (err) {
+        if (process.platform !== "win32" || attempt >= 4 || !["EPERM", "EBUSY", "EACCES"].includes(err?.code)) throw err;
+      }
+    }
     renamed = true;
-    try { fs.chmodSync(file, 0o600); } catch { /* Windows permissions are inherited from the parent directory; see the platform security note. */ }
+    if (process.platform !== "win32") fs.chmodSync(file, 0o600);
     syncDirectory(directory);
   } finally {
     if (!renamed) {
@@ -98,30 +217,33 @@ function writePrivate(file, data) {
 
 // Read bounded private state through one opened regular-file handle. Reject symlinks, path swaps and growth.
 function readPrivate(file, maxBytes) {
-  const before = fs.lstatSync(file);
-  if (!before.isFile() || before.isSymbolicLink() || before.size > maxBytes) {
-    throw new Error("wallet state must be a bounded regular file");
-  }
-  const fd = fs.openSync(file, fs.constants.O_RDONLY);
-  try {
-    const opened = fs.fstatSync(fd);
-    const current = fs.statSync(file);
-    if (!opened.isFile() || opened.size > maxBytes ||
-        opened.dev !== before.dev || opened.ino !== before.ino ||
-        current.dev !== opened.dev || current.ino !== opened.ino) {
-      throw new Error("wallet state changed while opening");
+  for (let attempt = 0; ; attempt++) {
+    const before = fs.lstatSync(file);
+    if (!before.isFile() || before.isSymbolicLink() || before.size > maxBytes) {
+      throw new Error("wallet state must be a bounded regular file");
     }
-    const buffer = Buffer.alloc(maxBytes + 1);
-    let offset = 0;
-    while (offset < buffer.length) {
-      const count = fs.readSync(fd, buffer, offset, buffer.length - offset, offset);
-      if (count === 0) break;
-      offset += count;
+    const fd = fs.openSync(file, fs.constants.O_RDONLY);
+    try {
+      const opened = fs.fstatSync(fd);
+      const current = fs.statSync(file);
+      if (!opened.isFile() || opened.size > maxBytes ||
+          opened.dev !== before.dev || opened.ino !== before.ino ||
+          current.dev !== opened.dev || current.ino !== opened.ino) {
+        if (attempt < 2) continue;
+        throw new Error("wallet state changed while opening");
+      }
+      const buffer = Buffer.alloc(maxBytes + 1);
+      let offset = 0;
+      while (offset < buffer.length) {
+        const count = fs.readSync(fd, buffer, offset, buffer.length - offset, offset);
+        if (count === 0) break;
+        offset += count;
+      }
+      if (offset > maxBytes) throw new Error("wallet state exceeds byte limit");
+      return buffer.subarray(0, offset).toString("utf8");
+    } finally {
+      fs.closeSync(fd);
     }
-    if (offset > maxBytes) throw new Error("wallet state exceeds byte limit");
-    return buffer.subarray(0, offset).toString("utf8");
-  } finally {
-    fs.closeSync(fd);
   }
 }
 
