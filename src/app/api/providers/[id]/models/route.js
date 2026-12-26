@@ -2,9 +2,10 @@ import { NextResponse } from "next/server";
 import { getProviderConnectionById } from "@/models";
 import { isOpenAICompatibleProvider, isAnthropicCompatibleProvider } from "@/shared/constants/providers";
 import { GEMINI_CONFIG, ZED_HOSTED_CONFIG } from "@/lib/oauth/constants/oauth";
-import { refreshGoogleToken, refreshCodexToken, updateProviderCredentials } from "@/sse/services/tokenRefresh";
+import { refreshGoogleToken, refreshCodexToken, updateProviderCredentials, checkAndRefreshToken } from "@/sse/services/tokenRefresh";
 import { resolveOllamaLocalHost } from "open-sse/config/providers.js";
 import { resolveNexusP2pBaseUrl, fetchNexusP2pCatalogue } from "open-sse/services/nexusP2p.js";
+import { nexusP2pBearer } from "open-sse/services/nexusP2pAuth.js";
 import { getModelsByProviderId } from "open-sse/config/providerModels.js";
 import { ANTIGRAVITY_IDE_BASE_URL, ANTIGRAVITY_IDE_USER_AGENT, ANTIGRAVITY_IDE_VERSION } from "open-sse/providers/shared.js";
 import { resolveKiroModels } from "open-sse/services/kiroModels.js";
@@ -611,7 +612,8 @@ const PROVIDER_MODELS_CONFIG = {
       } catch (err) {
         return { error: err.message, status: 400 };
       }
-      return fetchNexusP2pCatalogue(base, connection.apiKey);
+      // NSR-8: a signed-in connection's token lives 5 minutes; renew it first when needed.
+      return fetchNexusP2pCatalogue(base, nexusP2pBearer(await checkAndRefreshToken("nexus-p2p", connection)));
     }
   },
   "ollama-local": {

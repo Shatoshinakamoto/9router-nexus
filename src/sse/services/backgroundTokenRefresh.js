@@ -3,6 +3,7 @@
 
 import * as log from "../utils/logger.js";
 import { getRefreshLeadMs } from "open-sse/services/tokenRefresh.js";
+import { PROVIDER_OAUTH } from "open-sse/providers/index.js";
 import { getCredentialExpiryMs } from "open-sse/services/oauthCredentialManager.js";
 
 /** Refresh when expiry is within 30 minutes (or the provider on-request lead, whichever larger). */
@@ -55,6 +56,9 @@ export function selectConnectionsNeedingRefresh(connections, nowMs = Date.now())
     const authType = String(conn.authType || "").toLowerCase().replace(/_/g, "");
     if (authType !== "oauth") continue;
     if (!conn.refreshToken) continue;
+    // Tokens that live only minutes are renewed by the request that needs them; else an idle connection would call its
+    // sign-in service every five minutes for ever.
+    if (PROVIDER_OAUTH[conn.provider]?.refreshOnDemand) continue;
 
     const expiresAtMs = getCredentialExpiryMs(conn);
     if (expiresAtMs === null) continue;

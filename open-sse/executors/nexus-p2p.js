@@ -29,6 +29,7 @@
  * unused part is recorded for a refund), opens a new one within the caps and sends the job once more.
  */
 import { DefaultExecutor } from "./default.js";
+import { refreshNexusP2pToken } from "../services/nexusP2pAuth.js";
 import { resolveNexusP2pBaseUrl, resolveNexusP2pRequest, NexusP2pSelectorError, networkInfoFromHeaders } from "../services/nexusP2p.js";
 import {
   NexusPayError, parsePaymentRequired, verifyGatewayQuote, verifyGatewayReceipt, chooseOption,
@@ -67,6 +68,12 @@ export class NexusP2pExecutor extends DefaultExecutor {
    */
   buildUrl(model, stream, urlIndex = 0, credentials = null) {
     return `${resolveNexusP2pBaseUrl(credentials?.providerSpecificData?.baseUrl)}/v1/chat/completions`;
+  }
+
+  /** A 401 in the middle of a signed-in connection's token life: renew once (NSR-8). A pasted key has nothing to renew. */
+  async refreshCredentials(credentials, log) {
+    const next = credentials?.refreshToken && !credentials.apiKey ? await refreshNexusP2pToken(credentials, log) : null;
+    return next?.error ? null : next;
   }
 
   /** Strip the selector so the gateway receives the bare catalog model name. */

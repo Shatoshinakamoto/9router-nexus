@@ -29,6 +29,8 @@ flowchart LR
 | `open-sse/executors/nexus-p2p.js` | executor: URL, body model, headers, local 400 on bad input |
 | `open-sse/providers/registry/nexus-p2p.js` | provider entry (aliases `p2p`, `nexus-network`) |
 | `open-sse/services/nexusAgentRuns.js`, `src/sse/handlers/nexusAgentRuns.js`, `src/app/api/v1/agents/runs/` | agent runs: request rules, handler, routes |
+| `open-sse/services/nexusP2pAuth.js` | sign-in with an account: lookup, PKCE, code exchange, renewal, sign-out |
+| `src/lib/oauth/utils/nexusP2pSignIn.js`, `src/app/api/oauth/nexus-p2p/sign-in/route.js`, `src/shared/components/NexusP2pAuthModal.js` | sign-in: local listener and saving, dashboard route, window |
 | `src/app/api/providers/[id]/models/route.js` | live catalogue from the gateway, tiers shown in names |
 | `src/app/api/providers/validate/route.js` | "Check" button: `GET {gateway}/v1/models` with the key |
 | `src/app/(dashboard)/dashboard/providers/[id]/AddApiKeyModal.js` | Gateway URL + routing defaults fields |
@@ -60,9 +62,13 @@ Precedence: model suffix > X-P2P-* headers the client sent to 9Router (`X-P2P-En
 | Hostile gateway catalogue rendered in the dashboard | ids and tier names re-checked with the gateway's own patterns, max 2000 rows | CWE-79 |
 | Hostile combo list | only ids matching `combo:[a-z0-9-]{1,32}` pass, max 200; the owner's free-text description is not used | CWE-79, CWE-770 |
 | Bad input causing retries/fallback storms | refused locally with HTTP 400 `nexus_p2p_selector`; nothing sent upstream | fail closed |
+| Another page or program finishes the sign-in, or replays its answer | 256-bit state, PKCE S256, issuer check, one use, 10 minutes, listener on `127.0.0.1` only with a Host check | CWE-352, CWE-294, CWE-350, RFC 8252, RFC 9207 |
+| Tokens of a sign-in leak | verifier and tokens stay on the server, no redirects followed, never logged; the access token works for one gateway and 5 minutes | CWE-532, CWE-601, NIST AC-6 |
+| A copied refresh token | it changes at every use; an old one that comes back ends the session. 9Router never sends a spent one, also not from parallel requests | RFC 9700 4.14.2 |
+| A removed connection stays signed in | removing it ends the session at the account service | CWE-613 |
 | Reflection in errors | refusal texts are fixed and never echo input | CWE-209 |
 
-The API key is stored and sent like every other 9Router API-key provider (Bearer header only).
+The API key and the tokens of a sign-in are stored and sent like those of every other 9Router provider (Bearer header only).
 Following these practices does not by itself make a deployment compliant with any standard.
 
 ## How to use it
@@ -110,6 +116,24 @@ Other examples: `nexus-p2p/combo:auto` (gateway's own combo), `nexus-p2p/llama3.
 
 9. **Start agent runs (NSR-7).** An agent run is a model that works on a gateway project in several steps with the
    project's tools. See below.
+
+### Sign in with an account
+
+Instead of a pasted key, for gateways that accept universal accounts (`GATEWAY_ACCOUNTS_ACCEPT=on`):
+
+1. Providers → **NEXUS P2P Network** → **Sign in with account**. Type the gateway's address and press **Continue**.
+2. 9Router asks the gateway (`GET /v1/sign-in`) for its id and account service and shows both. Go on only if you know the
+   gateway and trust the account service. An older gateway can't answer; then type the two values its operator gave you.
+3. Press **Sign in** and finish in the browser. 9Router tries the gateway once and saves the connection.
+
+9Router asks only for the permissions `chat` and `missions` (agent runs). The access token lives 5 minutes and is renewed by
+the next request that needs it, so an unused connection makes no calls. Signing in again with the same account updates the
+same connection. **Reconnect** in the edit window does that for one connection.
+
+If 9Router runs on another computer than your browser, the browser shows an error at the end because the answer goes to
+`127.0.0.1`. Copy its whole address into the field of the sign-in window.
+
+The account service must know the client `9router` (nexus-p2p-network from 2026-12-26 on).
 
 ### Agent runs
 
@@ -166,13 +190,16 @@ No new packages. Uses Node's `URL` and `fetch`. CVE check: not applicable (no de
 - **A list of tiers (`tier=mid|apex`) is ignored by a gateway whose operator left engine routing off**: the request may
   then run on any tier (seen 2026-12-26). One tier is always kept. The request details show the tier that answered.
 - `auto` can't be used on a *Paid* connection: the gateway refuses it (400), because the price depends on the model.
-- Signing in to the gateway instead of pasting a key (NSR-8) is not built.
 - Agent runs are not paid from the Network Wallet. 9Router remembers the newest 1,000 runs; older ones answer 404.
 - A key's spending limit is checked when a run starts, and its tokens are counted at the end, so one run can pass the
   limit. Bound it with `max_steps`, `max_tokens` and `timeout_s`.
 - A client `X-P2P-Route: custom:...` header keeps only the tier names of each step, not per-step lanes.
 - LAN gateways over plain `http` are refused by design; put them behind TLS.
 - Paid jobs: see `docs/features/network-wallet.md` (NSR-32). Solana/Sui payments are not built yet (NSR-36).
+- **A gateway names itself.** Its id and account service are its own claim. A hostile gateway could name another gateway's id
+  and would then receive a 5-minute token for that gateway. That is why the window shows both values first.
+- If the connection to the account service breaks in the middle of a renewal, the service may count the next try as a copied
+  token and end the session. Sign in again then.
 
 ## Troubleshooting
 
@@ -182,6 +209,10 @@ No new packages. Uses Node's `URL` and `fetch`. CVE check: not applicable (no de
 | "must use https unless it is on this machine" | use `https://` or a loopback address |
 | 503 `no_eligible_node` from the gateway | no peer at that trust/tier; widen `tier` or lower `trust` |
 | Empty model list | check the key on the gateway (`GET /v1/models` must answer 200) |
+| `This gateway does not offer account sign-in` | The gateway is older than `GET /v1/sign-in` or takes no accounts. Use an API key, or type its id and account service |
+| Browser: "unknown app or return address" | The account service does not know the client `9router` yet; update it |
+| `The account still has its one-time password` | Choose your own password at the account service first |
+| `The sign-in has ended` | It was ended or revoked, or its time is over: edit the connection and press **Reconnect** |
 
 ## Test evidence
 
@@ -198,3 +229,7 @@ Full suite before the agent runs were added: 5370 pass / 38 fail, the same 38 as
 2026-12-19: `tests/unit/nexus-p2p-provider.test.js` (30 tests, incl. a real HTTP round trip to a local server that
 records the gateway request). Full suite 2026-12-19: 5291 pass / 51 fail, no test that passed before
 fails now (baseline 5284 / 55, checked with a before/after JSON comparison).
+- `tests/unit/nexus-p2p-sign-in.test.js` (18 tests): forged and replayed answers, wrong issuer, redirects, parallel renewal,
+  sign-out. On 2026-12-26 also by hand in Chromium against the real gateway and account service code with a 20-second token:
+  sign-in, refusal of a one-time password, chat, eight requests at once, renewal, removal (session gone at the service).
+  Full suite with it: 5392 pass, and the failing tests are exactly those that fail on the unchanged `master`.

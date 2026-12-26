@@ -28,11 +28,13 @@
 import { getProviderCredentials, isValidApiKey } from "../services/auth.js";
 import { getKeyAccessContext, enforceKeyAccessResolved, extractClientApiKey } from "../services/keyAccess.js";
 import { getModelInfo } from "../services/model.js";
+import { checkAndRefreshToken } from "../services/tokenRefresh.js";
 import { getSettings } from "@/lib/localDb";
 import { getApiKeyByKey } from "@/lib/db/repos/apiKeysRepo.js";
 import { makeKv } from "@/lib/db/helpers/kvStore.js";
 import { saveRequestUsage } from "@/lib/usageDb.js";
 import { resolveNexusP2pBaseUrl, selectorFromClientHeaders, NexusP2pSelectorError } from "open-sse/services/nexusP2p.js";
+import { nexusP2pBearer } from "open-sse/services/nexusP2pAuth.js";
 import {
   RUN_ACTIONS, RUN_ID_RE, RUN_END_STATES, buildRunRequest, checkRunFields, checkApproval, createEventReader,
 } from "open-sse/services/nexusAgentRuns.js";
@@ -92,11 +94,12 @@ async function readJson(request) {
 }
 
 /** One call to the gateway with the connection's key and proxy settings. */
-function callGateway(credentials, path, { method = "GET", headers = {}, body, signal } = {}) {
+async function callGateway(credentials, path, { method = "GET", headers = {}, body, signal } = {}) {
   const psd = credentials.providerSpecificData || {};
   return proxyAwareFetch(`${resolveNexusP2pBaseUrl(psd.baseUrl)}${path}`, {
     method,
-    headers: { Authorization: `Bearer ${credentials.apiKey || ""}`, ...(body ? { "Content-Type": "application/json" } : {}), ...headers },
+    // NSR-8: a run can last longer than a signed-in connection's 5-minute token, so it is looked at before every call.
+    headers: { Authorization: `Bearer ${nexusP2pBearer(await checkAndRefreshToken(PROVIDER, credentials))}`, ...(body ? { "Content-Type": "application/json" } : {}), ...headers },
     ...(body ? { body: JSON.stringify(body) } : {}),
     redirect: "error", // SECURITY: the gateway key never follows a redirect (CWE-918)
     signal: signal || AbortSignal.timeout(CALL_TIMEOUT_MS),
