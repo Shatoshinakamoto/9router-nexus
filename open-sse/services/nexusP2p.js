@@ -209,8 +209,10 @@ export function selectorFromClientHeaders(rawHeaders) {
   }
   const cluster = single(h["x-p2p-cluster"]);
   if (cluster !== "") {
-    if (cluster !== "distributed") throw new NexusP2pSelectorError("X-P2P-Cluster must be distributed");
-    parts.push("distributed");
+    if (cluster === "distributed") parts.push("distributed");
+    // SECURITY: one tier name only; "|" or "," would smuggle in more selector items (CWE-20).
+    else if (TIER_RE.test(cluster)) parts.push(`tier=${cluster}`);
+    else throw new NexusP2pSelectorError("X-P2P-Cluster must be distributed or one tier name");
   }
   return parseSelector(parts.join(","));
 }
@@ -238,9 +240,10 @@ export function selectorToHeaders(sel) {
   if (sel.distributed) h["X-P2P-Cluster"] = "distributed";
   if (sel.route) h["X-P2P-Route"] = sel.route;
   if (sel.tiers) {
-    // The gateway narrows to a tier only through a custom route (X-P2P-Cluster is read solely
-    // for "distributed", server.go plan()). A lane that is allowed inside a step goes into each
-    // step so the gateway applies tier AND lane together.
+    // A gateway always reads one tier from X-P2P-Cluster (since NSR-14), but reads the custom route only when its
+    // operator turned engine routing on. So one tier goes out both ways, and a list only as a route. A lane that is
+    // allowed inside a step goes into each step, so the gateway applies tier AND lane together.
+    if (sel.tiers.length === 1) h["X-P2P-Cluster"] = sel.tiers[0];
     const step = sel.engine && STEP_ENGINES.has(sel.engine) ? `/${sel.engine}` : "";
     const v = `custom:${sel.tiers.map((t) => t + step).join(",")}`;
     if (v.length > MAX_ROUTE_HEADER) throw new NexusP2pSelectorError("nexus-p2p tier list is too long");
@@ -304,11 +307,13 @@ function isLoopbackHost(host) {
  * per model (clusters = tiers that have a peer serving it, engines = lanes, embeddings flag);
  * the tiers are put in the display name so the picker shows WHERE a model can run.
  * @param {object} data - parsed JSON from GET {gateway}/v1/models.
+ * @param {object|null} [combos] - parsed JSON from GET {gateway}/v1/combos (NSR-4); null when the gateway is older
+ *   than that route. The same gateways know the model name "auto", so it is offered only when combos were read.
  * @returns {Array<{id:string,name:string,kind?:string,p2p?:object}>}
  * Security: only string fields that pass the gateway's own model-name / tier allow-lists are
  * kept, so a hostile gateway cannot inject markup or control characters into the dashboard.
  */
-export function normalizeNexusP2pModels(data) {
+export function normalizeNexusP2pModels(data, combos = null) {
   const rows = Array.isArray(data?.data) ? data.data : [];
   const MODEL_RE = /^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,199}$/; // gateway modelNameRe
   const out = [];
@@ -327,8 +332,46 @@ export function normalizeNexusP2pModels(data) {
       p2p: { tiers, engines },
     });
   }
+  if (combos && !seen.has("auto")) {
+    seen.add("auto");
+    out.unshift({ id: "auto", name: "Auto (the gateway picks the model)", p2p: { tiers: [], engines: [] } });
+  }
+  for (const c of (Array.isArray(combos?.data) ? combos.data : []).slice(0, MAX_COMBOS)) {
+    const id = typeof c?.id === "string" ? c.id : "";
+    if (!COMBO_ID_RE.test(id) || seen.has(id)) continue;
+    seen.add(id);
+    const n = Number.isInteger(c.models) && c.models > 0 && c.models < 1000 ? ` (${c.models} model${c.models === 1 ? "" : "s"})` : "";
+    // The owner's description is free text, so it isn't used: the name built here holds only checked characters.
+    out.push({ id, name: `Gateway combo ${id.slice("combo:".length)}${n}`, p2p: { tiers: [], engines: [] } });
+  }
   if (!seen.has("combo:auto")) out.push({ id: "combo:auto", name: "Gateway auto combo", p2p: { tiers: [], engines: [] } });
   return [...out, ...nexusP2pVirtualModels(out)];
+}
+
+/** A combo id as the gateway writes it, and the most combos listed (a gateway allows 32 in each of its two setups). */
+const COMBO_ID_RE = /^combo:[a-z0-9][a-z0-9-]{0,31}$/;
+const MAX_COMBOS = 200;
+
+/**
+ * Read a gateway's catalogue: its models and, when it has the route, its combos (NSR-4).
+ * @param {string} base - from resolveNexusP2pBaseUrl.
+ * @param {string} apiKey - the connection's gateway key.
+ * @param {typeof fetch} [doFetch] - for tests.
+ * @returns {Promise<{models: object[]}|{error: string, status: number}>}
+ * Security: redirects are refused so the key can't be sent on to another host (CWE-918); both calls have a time limit.
+ */
+export async function fetchNexusP2pCatalogue(base, apiKey, doFetch = fetch) {
+  const get = (path) => doFetch(`${base}${path}`, {
+    method: "GET",
+    headers: { Authorization: `Bearer ${apiKey || ""}` },
+    signal: AbortSignal.timeout(10000),
+    redirect: "error",
+  });
+  // The combo list is an extra: an older gateway answers 404, and no failure of it may hide the models.
+  const combos = get("/v1/combos").then((r) => (r.ok ? r.json() : null)).catch(() => null);
+  const response = await get("/v1/models");
+  if (!response.ok) return { error: `Failed to fetch models: ${response.status}`, status: response.status };
+  return { models: normalizeNexusP2pModels(await response.json(), await combos) };
 }
 
 /** Most extra picker rows NSR-5 adds, so a large catalogue does not flood the model picker. */
@@ -370,6 +413,8 @@ const NETWORK_INFO_HEADERS = Object.freeze({
   "x-p2p-combo": "combo",
   "x-p2p-combo-model": "comboModel",
   "x-p2p-workspace-id": "workspaceId",
+  "x-p2p-served-model": "servedModel", // NSR-13: what really answered, also for "auto" and combos
+  "x-p2p-served-tier": "servedTier",
 });
 // SECURITY: gateway text goes into our own log and DB; allow-list the characters and cap the length so a hostile
 // gateway can not inject log lines or bloat the store (CWE-117, CWE-400).

@@ -460,7 +460,8 @@ export default function RequestDetailsTab() {
                 <div className="grid grid-cols-2 gap-2 text-sm sm:grid-cols-4">
                   {[
                     ["Job", selectedDetail.network.jobId],
-                    ["Served model", selectedDetail.network.comboModel],
+                    ["Served model", selectedDetail.network.servedModel || selectedDetail.network.comboModel],
+                    ["Tier", selectedDetail.network.servedTier],
                     ["Engine", selectedDetail.network.engine],
                     ["Combo", selectedDetail.network.combo],
                     ["Cost (USD)", selectedDetail.network.paid && selectedDetail.network.paid.status !== "session" ? (Number(selectedDetail.network.paid.microUsd || 0) / 1e6).toFixed(4) : null],

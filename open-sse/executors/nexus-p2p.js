@@ -335,7 +335,7 @@ function withNetworkInfo(result, args) {
     const info = networkInfoFromHeaders(result?.response?.headers, { paid: result?.paid });
     if (info && result) {
       result.network = info;
-      const parts = [info.jobId && `job=${info.jobId}`, info.comboModel && `model=${info.comboModel}`, info.paid && `paid=${info.paid.status}`].filter(Boolean);
+      const parts = [info.jobId && `job=${info.jobId}`, (info.servedModel || info.comboModel) && `model=${info.servedModel || info.comboModel}`, info.servedTier && `tier=${info.servedTier}`, info.paid && `paid=${info.paid.status}`].filter(Boolean);
       if (parts.length) args?.log?.info?.("NEXUS-P2P", parts.join(" "));
     }
   } catch { /* logging facts must never break a request */ }
