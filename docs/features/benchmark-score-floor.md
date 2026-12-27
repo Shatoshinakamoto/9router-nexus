@@ -29,7 +29,10 @@ flowchart LR
 | File | Role |
 |---|---|
 | `open-sse/services/benchFloor.js` | scores-file reader, floor validation, the filter, `floorCombo` |
-| `src/sse/handlers/chat.js` | calls `floorCombo` for a combo before any strategy, capacity adapter or credential lookup |
+| `src/sse/services/comboFloor.js` | `applyComboFloor`, used by the chat, image, speech, search and fetch handlers |
+| `src/sse/handlers/chat.js` | applies the floor before any strategy; capacity-adapter models and a fusion judge must pass it too (a judge under the floor is replaced by the first panel model) |
+| `src/shared/components/ScoreFloorModal.js` | the dashboard form |
+| `src/shared/utils/comboStrategy.js` | changing a combo's strategy keeps its floor; `PUT /api/combos/[id]` moves it on rename |
 | `tests/unit/bench-floor.test.js` | 18 tests; fixture `tests/fixtures/nexus-bench/scores-real-qwen.json` is a file written by the real `nexus-bench export` |
 
 A combo model is matched to a scores entry by name: the part after the last `/`, without a `#selector`, lower-case,
@@ -42,7 +45,8 @@ id with `models` (below).
 1. Make the scores file on the machine that holds your signed records, and copy it to the 9Router host:
    `nexus-bench export records/ --out scores.json`
 2. Start 9Router with the absolute path: `NEXUS_BENCH_SCORES_FILE=/home/me/.9router/scores.json`
-3. Add `scoreFloor` to the combo's entry in the `comboStrategies` setting (same place as `fallbackStrategy`):
+3. In the dashboard open **Combos** and press **Floor** on the combo (for image and speech combos: **Score floor** on
+   the media combo's page). Or add `scoreFloor` to the combo's entry in the `comboStrategies` setting (same place as `fallbackStrategy`):
 
 ```bash
 curl -X PATCH http://localhost:20128/api/settings -H 'Content-Type: application/json' --cookie "$SESSION_COOKIE" -d '{
@@ -92,8 +96,8 @@ combo may use; a request must not be able to choose the file.
 | Imported claims labelled, refusable with `view: "network"` | `applyScoreFloor` | CWE-345 |
 | Error text holds a fixed code, never the path or file content | `floorCombo` | CWE-209 |
 
-The check runs before key access rules and credentials are looked at, and it only ever removes or reorders models
-of the combo: it cannot add one, so API-key model restrictions still apply to what is left.
+The check runs before credentials are looked at, and it only ever removes or reorders models of the combo: it cannot
+add one, so API-key model restrictions still apply to what is left.
 
 ## Dependencies
 
@@ -105,8 +109,8 @@ None added. `node:fs`, `node:path` (Node standard library). CVE check: nothing t
   signed records with `nexus-bench export`, and keep the file owner-writable only.
 - Type scores mix all evidence. `view: "network"` therefore refuses any model with an imported share for a type
   score; for `type: "universal"` it uses the network-only Universal Score instead.
-- Chat combos only. Image, speech, search and fetch combos ignore `scoreFloor` for now.
-- There is no dashboard form yet; the setting is made through the settings API.
+- Search and fetch combos hold providers, which have no model scores. A floor set on one (through the API) stops it
+  unless `unknown` is `keep`; the dashboard does not offer it there.
 - Scores do not say anything about a provider's live speed or availability; the combo strategies still handle that.
 
 ## Troubleshooting
