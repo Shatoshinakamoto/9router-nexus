@@ -20,6 +20,7 @@ import os from "node:os";
 import path from "node:path";
 import http from "node:http";
 import crypto from "node:crypto";
+import { execFileSync, spawn } from "node:child_process";
 import { secp256k1 } from "@noble/curves/secp256k1.js";
 import { keccak_256 } from "@noble/hashes/sha3.js";
 import {
@@ -170,6 +171,13 @@ describe("network wallet store", () => {
       for (const f of ["network-wallet.json", "network-wallet.key"]) {
         expect(fs.statSync(path.join(tmp, f)).mode & 0o077).toBe(0);
       }
+    } else {
+      const icaclsExe = path.join(process.env.SystemRoot || "C:\\Windows", "System32", "icacls.exe");
+      for (const f of ["network-wallet.json", "network-wallet.key"]) {
+        const acl = execFileSync(icaclsExe, [path.join(tmp, f)], { encoding: "utf8", windowsHide: true });
+        expect(acl).not.toMatch(/\\Users:|\\Authenticated Users:|Everyone:/i);
+        expect(acl).not.toMatch(/\(I\)/);
+      }
     }
   });
 
@@ -288,6 +296,62 @@ describe("network wallet store", () => {
     await wallet.finishReservation(r1.reservationId, "released");
     const r2 = await wallet.reserve({ priceMicro: 600, quoteId: "q_3", gateway: "https://gw.example", nowSec: now });
     await wallet.finishReservation(r2.reservationId, "unconfirmed");
+    expect(wallet.status(now).spentTodayMicroUsd).toBe(600);
+  });
+
+  it("recovers from a stale network-wallet.lock left by a dead process", async () => {
+    await wallet.createOrImport(EVM_SK);
+    const lockPath = path.join(tmp, "network-wallet.lock");
+    fs.writeFileSync(lockPath, "999999\n");
+    const past = new Date(Date.now() - 5000);
+    fs.utimesSync(lockPath, past, past);
+    const p = await wallet.updatePassport({ maxPerRequestMicroUsd: 25_000 });
+    expect(p.maxPerRequestMicroUsd).toBe(25_000);
+    expect(fs.existsSync(lockPath)).toBe(false);
+  });
+
+  it("serializes concurrent daily-cap reservations across OS processes", async () => {
+    await wallet.createOrImport(EVM_SK);
+    await wallet.updatePassport({ enabled: true, maxPerRequestMicroUsd: 600, maxPerDayMicroUsd: 1000, chains: ["base"] });
+    const now = 1_800_000_000;
+    const root = path.resolve(__dirname, "../..").replace(/\\/g, "/");
+    const hooks = `
+      export async function resolve(specifier, context, nextResolve) {
+        if (specifier.startsWith("@/")) return nextResolve("file:///${root}/src/" + specifier.slice(2), context);
+        if (specifier.startsWith("open-sse/")) return nextResolve("file:///${root}/open-sse/" + specifier.slice(9), context);
+        return nextResolve(specifier, context);
+      }
+    `;
+    const reg = `import { register } from "node:module"; register("data:text/javascript;base64,${Buffer.from(hooks).toString("base64")}");`;
+    const importArg = `data:text/javascript;base64,${Buffer.from(reg).toString("base64")}`;
+    const runChild = (quoteId) => new Promise((resolve) => {
+      const script = `
+        import * as w from "@/lib/networkWallet.js";
+        try {
+          const r = await w.reserve({ priceMicro: 600, quoteId: ${JSON.stringify(quoteId)}, gateway: "https://gw.example", nowSec: ${now} });
+          r.secretKey.fill(0);
+          console.log(JSON.stringify({ ok: true, id: r.reservationId }));
+        } catch (err) {
+          console.log(JSON.stringify({ ok: false, code: err?.code || err?.message }));
+        }
+      `;
+      const child = spawn(process.execPath, ["--import", importArg, "--input-type=module", "-e", script], {
+        env: { ...process.env, NETWORK_WALLET_DIR: tmp },
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+      let out = "";
+      let errOut = "";
+      child.stdout.on("data", (c) => { out += c; });
+      child.stderr.on("data", (c) => { errOut += c; });
+      child.on("close", (code) => resolve({ code, out: out.trim(), errOut: errOut.trim() }));
+    });
+    const results = await Promise.all([runChild("q_proc_1"), runChild("q_proc_2")]);
+    const parsed = results.map((r) => {
+      expect(r.code).toBe(0);
+      return JSON.parse(r.out.split("\n").pop());
+    });
+    expect(parsed.filter((p) => p.ok)).toHaveLength(1);
+    expect(parsed.filter((p) => !p.ok && p.code === "nexus_pay_budget")).toHaveLength(1);
     expect(wallet.status(now).spentTodayMicroUsd).toBe(600);
   });
 });
