@@ -11,6 +11,10 @@
 - **Network Wallet**: pay on Solana too (NSR-36) — an Ed25519 key derived from the wallet secret (HKDF, own address on the page) signs the x402 exact SVM transfer (ComputeBudget + `TransferChecked` + quote-id Memo, facilitator pays the fee); blockhash from `NEXUS_SOLANA_RPC_URL` (https only). Off until Solana is ticked in the allowed chains. Sui stays unpaid until x402 has a Sui scheme.
 - **Network Wallet**: prepaid sessions (NSR-33d) — a connection set to *Prepaid session* pays one deposit (set on the Network Wallet page, $0.01–$10, counted against the daily cap) to open a session on the gateway, then draws many jobs from it with no chain payment per job; every job carries `X-P2P-Budget: max=<per-request cap>`; a used-up or expired session is closed (unused balance recorded for a refund by the gateway) and a new one opened once. Request details show "Prepaid session" and the balance left.
 
+## Fixes
+- **Usage page latency**: the dashboard's totals read one row per model/account/key for their "last used" times instead of one row per request. This work runs on the server's only thread after every request while the page is open, so open streams waited for it. Measured on a 4-core Linux box with 30 days of made-up history: 71 ms to 18 ms at 5,000 requests a day, 214 ms to 55 ms at 20,000.
+- **Usage**: requests made without an API key now show the time of the last request, not only the date, in the 7, 30 and 60 day and all-time views.
+
 ## Security
 - **SQLite 3.54.1** (CVE-2026-119375): `better-sqlite3` 13.2.0 and `sql.js` 1.17.0, in the app and in the CLI's runtime installer. Older SQLite can return stale memory when it opens a crafted database with a crafted `-wal` file; 9Router opens only its own files, so the risk was low. On Node 20 the app now uses `sql.js`, because `better-sqlite3` 13 needs Node 22; the CLI installer keeps 12.6.2 there, which has no fixed release. An installed CLI runtime is not replaced: delete `~/.9router/runtime/node_modules/better-sqlite3` to get the new one.
 
