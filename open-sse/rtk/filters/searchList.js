@@ -1,6 +1,6 @@
 // Compact "Result of search in '...' (total N files):\n- path\n- path" output
-// (Cursor Glob tool). Groups by parent dir like find, shows basenames.
-import { SEARCH_LIST_PER_DIR_MAX, SEARCH_LIST_TOTAL_DIR_MAX } from "../constants.js";
+// (Cursor Glob tool). Groups by parent dir like find, shows every basename: a name
+// dropped here could not be recovered by the model.
 
 const HEADER_RE = /^Result of search in '[^']*' \(total (\d+) files?\):/;
 
@@ -32,17 +32,11 @@ export function searchList(input) {
   const dirs = Array.from(byDir.keys()).sort();
   let out = `${header}\n${paths.length} files in ${dirs.length} dirs:\n\n`;
 
-  for (const dir of dirs.slice(0, SEARCH_LIST_TOTAL_DIR_MAX)) {
+  for (const dir of dirs) {
     const names = byDir.get(dir);
     out += `${dir}/ (${names.length}):\n`;
-    for (const n of names.slice(0, SEARCH_LIST_PER_DIR_MAX)) out += `  ${n}\n`;
-    if (names.length > SEARCH_LIST_PER_DIR_MAX) {
-      out += `  +${names.length - SEARCH_LIST_PER_DIR_MAX}\n`;
-    }
+    for (const n of names) out += `  ${n}\n`;
     out += "\n";
-  }
-  if (dirs.length > SEARCH_LIST_TOTAL_DIR_MAX) {
-    out += `+${dirs.length - SEARCH_LIST_TOTAL_DIR_MAX} more dirs\n`;
   }
 
   return out.replace(/\n+$/, "");
