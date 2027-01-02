@@ -3,6 +3,7 @@
 import { useState, useEffect } from "react";
 import PropTypes from "prop-types";
 import { Modal, Button, Input } from "@/shared/components";
+import { AWS_REGIONS, KIRO_REGIONS } from "@/shared/utils/easyChoices";
 
 /**
  * Kiro Auth Method Selection Modal
@@ -330,6 +331,7 @@ export default function KiroAuthModal({ isOpen, onMethodSelect, onClose }) {
               </label>
               <Input
                 value={idcRegion}
+                choices={AWS_REGIONS}
                 onChange={(e) => setIdcRegion(e.target.value)}
                 placeholder="us-east-1"
                 className="font-mono text-sm"
@@ -385,6 +387,7 @@ export default function KiroAuthModal({ isOpen, onMethodSelect, onClose }) {
               </label>
               <Input
                 value={apiKeyRegion}
+                choices={KIRO_REGIONS}
                 onChange={(e) => setApiKeyRegion(e.target.value)}
                 placeholder="us-east-1"
                 className="font-mono text-sm"

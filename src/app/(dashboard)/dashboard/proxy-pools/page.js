@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useState, useRef } from "react";
 import { Badge, Button, Card, CardSkeleton, Input, Modal, Toggle, ConfirmModal } from "@/shared/components";
 import { useNotificationStore } from "@/store/notificationStore";
 import { filterProxyPools, getVisibleProxyPoolSelection, updateProxyPoolSelection } from "@/shared/utils/proxyPoolSelection";
+import { NO_PROXY, PROXY_URLS } from "@/shared/utils/easyChoices";
 
 function getStatusVariant(status) {
   if (status === "active") return "success";
@@ -1153,12 +1154,15 @@ export default function ProxyPoolsPage() {
           <Input
             label="Proxy URL"
             value={formData.proxyUrl}
+            choices={PROXY_URLS}
             onChange={(e) => setFormData((prev) => ({ ...prev, proxyUrl: e.target.value }))}
             placeholder="http://127.0.0.1:7897"
           />
           <Input
             label="No Proxy"
             value={formData.noProxy}
+            choices={NO_PROXY}
+            separator=","
             onChange={(e) => setFormData((prev) => ({ ...prev, noProxy: e.target.value }))}
             placeholder="localhost,127.0.0.1,.internal"
             hint="Comma-separated hosts/domains to bypass proxy"

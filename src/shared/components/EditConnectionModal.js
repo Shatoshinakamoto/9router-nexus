@@ -12,6 +12,7 @@ import AzureDeploymentPoolFields from "@/shared/components/AzureDeploymentPoolFi
 import { getAzureDeploymentPool, parseAzureDeploymentNames } from "open-sse/providers/azureDeployment.js";
 // NSR-2: the same parsers the nexus-p2p executor uses, so a bad URL or selector is caught before saving.
 import { parseSelector, resolveNexusP2pBaseUrl } from "open-sse/services/nexusP2p.js";
+import { AWS_REGIONS, AZURE_VERSIONS, P2P_GATEWAYS, P2P_ROUTING } from "@/shared/utils/easyChoices";
 
 export default function EditConnectionModal({ isOpen, connection, proxyPools, onSave, onClose, onReconnect }) {
   const [formData, setFormData] = useState({
@@ -274,12 +275,15 @@ export default function EditConnectionModal({ isOpen, connection, proxyPools, on
             <Input
               label="Gateway URL"
               value={nexusData.baseUrl}
+              choices={P2P_GATEWAYS}
               onChange={(e) => setNexusData({ ...nexusData, baseUrl: e.target.value })}
               placeholder="http://127.0.0.1:8080"
             />
             <Input
               label="Routing defaults (optional)"
               value={nexusData.p2pSelector}
+              choices={P2P_ROUTING}
+              separator=","
               onChange={(e) => setNexusData({ ...nexusData, p2pSelector: e.target.value })}
               placeholder="tier=apex,engine=nexus-native,trust=trusted"
               error={nexusError || undefined}
@@ -350,6 +354,7 @@ export default function EditConnectionModal({ isOpen, connection, proxyPools, on
               <Input
                 label="API Version"
                 value={azureData.apiVersion}
+                choices={AZURE_VERSIONS}
                 onChange={(e) => setAzureData({ ...azureData, apiVersion: e.target.value })}
                 placeholder="2024-10-01-preview"
                 hint="Azure OpenAI API version to use"
@@ -380,6 +385,7 @@ export default function EditConnectionModal({ isOpen, connection, proxyPools, on
               <Input
                 label="Region"
                 value={awsData.region}
+                choices={AWS_REGIONS}
                 onChange={(e) => setAwsData({ ...awsData, region: e.target.value })}
                 placeholder="us-east-1"
               />
