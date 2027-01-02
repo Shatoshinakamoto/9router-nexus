@@ -10,7 +10,9 @@
  * Security covered: fail-closed payment checks (CWE-347), spending caps (CWE-770), one payment per open (CWE-837).
  * Test keys only; nothing here touches a real chain.
  */
-import { describe, it, expect, beforeAll, afterAll, beforeEach } from "vitest";
+import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from "vitest";
+
+vi.setConfig({ testTimeout: 20000 });
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";

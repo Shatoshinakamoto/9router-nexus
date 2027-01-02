@@ -51,8 +51,12 @@ source/*
 .cursor/*
 docs/*
 !docs/ARCHITECTURE.md
-# Fork feature pages (docs/features/<feature>.md) are tracked.
+# Fork feature pages (docs/features/<feature>.md) and project docs/memory are tracked.
 !docs/features/
+!docs/README.md
+!docs/CHANGELOG.md
+!docs/SECURITY-LOG.md
+!docs/project-memory/
 test/*
 open-sse/test/*
 RM.vn.md
