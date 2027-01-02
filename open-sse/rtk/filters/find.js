@@ -1,6 +1,6 @@
 // Port of find_wrapper (rtk/src/cmds/system/pipe_cmd.rs:89-128)
-// Group by parent dir, show basenames, cap 10/dir and 20 dirs total
-import { FIND_PER_DIR_MAX, FIND_TOTAL_DIR_MAX } from "../constants.js";
+// Group by parent dir, show basenames. Unlike upstream (10 names/dir, 20 dirs) nothing is
+// capped: the gateway keeps no copy of the original, so a dropped name is lost to the model.
 
 export function find(input) {
   const lines = input.split("\n").filter(l => l.trim());
@@ -29,19 +29,11 @@ export function find(input) {
   const dirs = Array.from(byDir.keys()).sort();
   let out = `${lines.length} files in ${dirs.length} dirs:\n\n`;
 
-  const showDirs = dirs.slice(0, FIND_TOTAL_DIR_MAX);
-  for (const dir of showDirs) {
+  for (const dir of dirs) {
     const files = byDir.get(dir);
     const dirLabel = dir.replace(/\\/g, "/");
     out += `${dirLabel}/  (${files.length})\n`;
-    const showFiles = files.slice(0, FIND_PER_DIR_MAX);
-    for (const f of showFiles) out += `  ${f}\n`;
-    if (files.length > FIND_PER_DIR_MAX) {
-      out += `  +${files.length - FIND_PER_DIR_MAX}\n`;
-    }
-  }
-  if (dirs.length > FIND_TOTAL_DIR_MAX) {
-    out += `\n+${dirs.length - FIND_TOTAL_DIR_MAX} more dirs\n`;
+    for (const f of files) out += `  ${f}\n`;
   }
 
   return out;
