@@ -12,8 +12,11 @@ const path = require("path");
 // on 12.6.2, which fetches an ABI-specific binary via prebuild-install.
 const [NODE_MAJOR] = process.versions.node.split(".").map(Number);
 const USE_NAPI_BUILD = NODE_MAJOR >= 22;
-const BETTER_SQLITE3_VERSION = USE_NAPI_BUILD ? "13.0.3" : "12.6.2";
-const SQL_JS_VERSION = "1.14.1";
+// SECURITY: SQLite before 3.54.0 can return stale process memory when it opens a crafted database with a crafted -wal
+// file (CVE-2026-119375, CWE-908). 13.2.0 and sql.js 1.17.0 hold 3.54.1. No 12.x release holds a fixed SQLite, so on
+// Node < 22 this stays open; there only someone who can already write to the data folder could use it.
+const BETTER_SQLITE3_VERSION = USE_NAPI_BUILD ? "13.2.0" : "12.6.2";
+const SQL_JS_VERSION = "1.17.0";
 
 function getDataDir() {
   if (process.env.DATA_DIR) return process.env.DATA_DIR;

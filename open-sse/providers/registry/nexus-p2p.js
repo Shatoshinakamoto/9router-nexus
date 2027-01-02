@@ -16,12 +16,15 @@ export default {
     textIcon: "NP",
     website: "https://github.com/Shatoshinakamoto/nexus-p2p-network",
     notice: {
-      text: "Routes to peers on a nexus-p2p-network gateway. Set the gateway URL and its API key; pick tier, engine or trust with the routing defaults or a #selector on the model id (e.g. qwen2.5:7b#tier=apex,engine=nexus-native).",
+      text: "Routes to peers on a nexus-p2p-network gateway. Sign in with your account or set the gateway URL and its API key; pick tier, engine or trust with the routing defaults or a #selector on the model id (e.g. qwen2.5:7b#tier=apex,engine=nexus-native).",
     },
   },
   category: "apikey",
   authType: "apikey",
-  authModes: ["apikey"],
+  authModes: ["apikey", "oauth"],
+  // NSR-8: sign-in with a universal account (services/nexusP2pAuth.js). Its access token lives 5 minutes, so the usual
+  // 5-minute lead would renew it on every request. An unused connection is left alone by the background renewal.
+  oauth: { refreshLeadMs: 60_000, refreshOnDemand: true },
   transport: {
     // Default only; the executor uses the connection's gateway URL.
     baseUrl: "http://127.0.0.1:8080/v1/chat/completions",

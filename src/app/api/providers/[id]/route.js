@@ -5,6 +5,7 @@ import {
   updateProviderConnection,
   deleteProviderConnection,
 } from "@/models";
+import { revokeRefreshToken } from "open-sse/services/nexusP2pAuth.js";
 import { toProviderConnectionResponse, usesAwsCredentialForm } from "@/lib/providerConnectionResponse";
 
 function normalizeProxyConfig(body = {}) {
@@ -173,9 +174,16 @@ export async function DELETE(request, { params }) {
   try {
     const { id } = await params;
 
+    const connection = await getProviderConnectionById(id);
     const deleted = await deleteProviderConnection(id);
     if (!deleted) {
       return NextResponse.json({ error: "Connection not found" }, { status: 404 });
+    }
+
+    if (connection?.provider === "nexus-p2p" && connection.authType === "oauth") {
+      // SECURITY: NSR-8, end the session at the account service too, so a copy of the token is worthless (CWE-613).
+      // Not awaited: an account service that is down must not keep the connection from going away.
+      void revokeRefreshToken(connection.providerSpecificData?.accountService, connection.refreshToken);
     }
 
     return NextResponse.json({ message: "Connection deleted successfully" });

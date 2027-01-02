@@ -19,6 +19,8 @@ import { NextResponse } from "next/server";
 import * as wallet from "@/lib/networkWallet.js";
 import { getProviderConnectionById } from "@/lib/localDb";
 import { resolveNexusP2pBaseUrl, NexusP2pSelectorError } from "open-sse/services/nexusP2p.js";
+import { nexusP2pBearer } from "open-sse/services/nexusP2pAuth.js";
+import { checkAndRefreshToken } from "@/sse/services/tokenRefresh";
 
 export const dynamic = "force-dynamic";
 const NO_STORE = { "Cache-Control": "no-store" };
@@ -41,7 +43,7 @@ export async function POST(request) {
       if (!conn || conn.provider !== "nexus-p2p") return bad("No NEXUS P2P connection with that id", 404);
       const baseUrl = resolveNexusP2pBaseUrl(conn.providerSpecificData?.baseUrl);
       const res = await fetch(`${baseUrl}/v1/p2p/pay/quote-key`, {
-        headers: { Authorization: `Bearer ${conn.apiKey || ""}` },
+        headers: { Authorization: `Bearer ${nexusP2pBearer(await checkAndRefreshToken("nexus-p2p", conn))}` },
         redirect: "error",
         signal: AbortSignal.timeout(10_000),
       });
