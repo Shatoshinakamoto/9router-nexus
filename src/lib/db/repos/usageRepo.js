@@ -592,8 +592,12 @@ export async function getUsageStats(period = "all") {
       maxDays ? Date.now() - maxDays * 86400000 : 0,
       Date.now() - OVERLAY_WINDOW_MS
     );
+    // One row per key instead of one per request: this runs on the server's only thread after
+    // every request while the dashboard is open, and all open streams wait for it. Timestamps are
+    // ISO-8601 UTC text, so MAX() picks the latest. The unary "+" keeps SQLite on the timestamp
+    // index instead of walking the whole table in provider order.
     const histRows = db.all(
-      `SELECT timestamp, provider, model, connectionId, apiKey, endpoint FROM usageHistory WHERE timestamp >= ?`,
+      `SELECT MAX(timestamp) AS timestamp, provider, model, connectionId, apiKey, endpoint FROM usageHistory WHERE timestamp >= ? GROUP BY +provider, +model, +connectionId, +apiKey, +endpoint`,
       [new Date(overlayCutoff).toISOString()]
     );
     for (const e of histRows) {
@@ -607,9 +611,9 @@ export async function getUsageStats(period = "all") {
         if (stats.byAccount[accountKey] && new Date(ts) > new Date(stats.byAccount[accountKey].lastUsed)) stats.byAccount[accountKey].lastUsed = ts;
       }
 
-      const apiKeyKey = (e.apiKey && typeof e.apiKey === "string")
-        ? `${e.apiKey}|${e.model}|${e.provider || "unknown"}`
-        : "local-no-key";
+      // Same key shape as the daily rollup, including for requests made without an API key.
+      const apiKeyVal = e.apiKey && typeof e.apiKey === "string" ? e.apiKey : "local-no-key";
+      const apiKeyKey = `${apiKeyVal}|${e.model}|${e.provider || "unknown"}`;
       if (stats.byApiKey[apiKeyKey] && new Date(ts) > new Date(stats.byApiKey[apiKeyKey].lastUsed)) stats.byApiKey[apiKeyKey].lastUsed = ts;
 
       const endpoint = e.endpoint || "Unknown";
