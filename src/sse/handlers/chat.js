@@ -28,7 +28,7 @@ import { updateProviderCredentials, checkAndRefreshToken } from "../services/tok
 import { getProjectIdForConnection } from "open-sse/services/projectId.js";
 import { stripModelContextMarker } from "open-sse/utils/modelMarkers.js";
 import { getKeyAccessContext, enforceKeyAccess, filterAdapterModels } from "../services/keyAccess.js";
-import { floorCombo } from "open-sse/services/benchFloor.js";
+import { applyComboFloor } from "../services/comboFloor.js";
 import { resolveSmartChoice } from "../services/systemoneRouter.js";
 import { detectClientTool } from "open-sse/utils/clientDetector.js";
 import { CLAUDE_COMPACT_HEADER, CLAUDE_COMPACT_TRIGGERS, isValidClaudeCompactModel } from "@/shared/constants/cliTools.js";
@@ -140,22 +140,16 @@ export async function handleChat(request, clientRawRequest = null) {
   if (allComboModels) {
     // Check for combo-specific strategy first, fallback to global
     const comboStrategies = settings.comboStrategies || {};
-    // NBS-49: an optional minimum NEXUS benchmark score for this combo. Models under the floor are skipped before
-    // any strategy, capacity adapter or credential is looked at.
-    // SECURITY: fail closed (CWE-636): a floor that can't be checked, or that no model meets, stops the combo here
-    // instead of running unchecked models. The scores path comes from the server environment, never the request.
-    const floored = floorCombo(allComboModels, comboStrategies[modelStr]?.scoreFloor, process.env.NEXUS_BENCH_SCORES_FILE);
-    if (floored.error) {
-      log.warn("CHAT", `Combo "${modelStr}" stopped by its score floor: ${floored.error}`);
-      return errorResponse(HTTP_STATUS.SERVICE_UNAVAILABLE, `Combo "${modelStr}": ${floored.error}`);
-    }
-    if (floored.applied && floored.skipped.length > 0) {
-      log.info("CHAT", `Combo "${modelStr}" score floor skipped ${floored.skipped.map((s) => `${s.model} (${s.reason})`).join(", ")}`);
-    }
+    // NBS-49: an optional minimum NEXUS benchmark score for this combo, checked before any strategy, capacity
+    // adapter or credential is looked at (services/comboFloor.js).
+    const floored = applyComboFloor("CHAT", modelStr, allComboModels, settings);
+    if (floored.response) return floored.response;
     const comboModels = floored.models;
     const comboSpecificStrategy = comboStrategies[modelStr]?.fallbackStrategy;
     const comboStrategy = comboSpecificStrategy || settings.comboStrategy || "fallback";
-    const augmentedModels = await filterAdapterModels(keyAccess, augmentModelsWithCapacityAdapter(comboModels, requiredCapabilities, settings), comboModels);
+    // SECURITY: a capacity-adapter model is not a combo member, so it passes the same floor here (CWE-636).
+    const augmentedModels = (await filterAdapterModels(keyAccess, augmentModelsWithCapacityAdapter(comboModels, requiredCapabilities, settings), comboModels))
+      .filter((m) => comboModels.includes(m) || floored.allows(m));
     const adapterAdded = augmentedModels.filter((m) => !comboModels.includes(m));
 
     if (comboStrategy === "fusion") {
@@ -173,7 +167,8 @@ export async function handleChat(request, clientRawRequest = null) {
         },
         log,
         comboName: modelStr,
-        judgeModel: comboStrategies[modelStr]?.judgeModel,
+        // SECURITY: the judge writes the answer, so a judge under the floor is not used (the first member judges).
+        judgeModel: judgeAllowed(comboStrategies[modelStr]?.judgeModel, floored, modelStr),
         tuning: comboStrategies[modelStr]?.fusionTuning,
       });
     }
@@ -232,6 +227,17 @@ export async function handleChat(request, clientRawRequest = null) {
 /**
  * Handle single model chat request
  */
+/**
+ * The fusion judge to use under a combo's score floor.
+ *
+ * @returns {string|undefined} the judge, or undefined (the first panel model judges) when it is under the floor
+ */
+function judgeAllowed(judge, floored, comboName) {
+  if (!judge || floored.allows(judge.trim())) return judge;
+  log.warn("CHAT", `Combo "${comboName}" judge ${judge} is under the score floor; the first panel model judges`);
+  return undefined;
+}
+
 async function handleSingleModelChat(body, modelStr, clientRawRequest = null, request = null, apiKey = null, requestedModel = null) {
   const modelInfo = await getModelInfo(modelStr);
 
@@ -266,7 +272,8 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
           },
           log,
           comboName: modelStr,
-          judgeModel: comboStrategies[modelStr]?.judgeModel,
+          // SECURITY: the judge writes the answer, so a judge under the floor is not used (the first member judges).
+        judgeModel: judgeAllowed(comboStrategies[modelStr]?.judgeModel, floored, modelStr),
           tuning: comboStrategies[modelStr]?.fusionTuning,
         });
       }

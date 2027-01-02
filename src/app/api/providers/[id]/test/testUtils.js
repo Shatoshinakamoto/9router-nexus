@@ -10,6 +10,7 @@ import { probeBedrockCredentials } from "open-sse/executors/bedrock.js";
 import { resolveOllamaLocalHost, PROVIDERS } from "open-sse/config/providers.js";
 import { createKimiApiKeyProbe, isKimiApiKeyAccepted } from "open-sse/services/kimi.js";
 import { proxyAwareFetch } from "open-sse/utils/proxyFetch.js";
+import { resolveNexusP2pBaseUrl } from "open-sse/services/nexusP2p.js";
 import { buildKiroIdentityHeaders } from "open-sse/shared/kiroIdentity.js";
 import { CODEX_CLI_VERSION } from "open-sse/config/appConstants.js";
 import { GROK_CLI_PAGER_USER_AGENT, GROK_CLI_VERSION } from "open-sse/config/grokCli.js";
@@ -39,6 +40,7 @@ import { hasWebIdentityProbe, fetchWebIdentity } from "open-sse/services/webIden
 
 // OAuth provider test endpoints
 const OAUTH_TEST_CONFIG = {
+  "nexus-p2p": { refreshable: true }, // NSR-8; probed in testOAuthConnection because the address is per connection
   claude: { checkExpiry: true, refreshable: true },
   codex: {
     url: "https://chatgpt.com/backend-api/codex/responses",
@@ -333,7 +335,8 @@ async function refreshOAuthToken(connection) {
       provider === "xai" ||
       provider === "nous" ||
       provider === "opencode-go" ||
-      provider === "opencode-zen"
+      provider === "opencode-zen" ||
+      provider === "nexus-p2p"
     ) {
       return await refreshProviderCredentials(provider, connection, console);
     }
@@ -462,6 +465,20 @@ async function testOAuthConnection(connection, effectiveProxy = null) {
     }
 
     return { valid: false, error: initial.error, refreshed };
+  }
+
+  if (connection.provider === "nexus-p2p") {
+    if (!accessToken) return { valid: false, error: "The sign-in has ended. Sign in again", refreshed: false };
+    // Always hand back newTokens after a renewal: the old refresh token is spent and must not be used again.
+    try {
+      const res = await fetchWithConnectionProxy(`${resolveNexusP2pBaseUrl(connection.providerSpecificData?.baseUrl)}/v1/models`, {
+        headers: { Authorization: `Bearer ${accessToken}` },
+        redirect: "error", // SECURITY: the token never follows a redirect (CWE-601)
+      }, effectiveProxy);
+      return { valid: res.ok, error: res.ok ? null : `The gateway answered ${res.status}. Sign in again if this stays`, refreshed, newTokens };
+    } catch {
+      return { valid: false, error: "The gateway could not be reached", refreshed, newTokens };
+    }
   }
 
   if (connection.provider === "cline") {

@@ -3,7 +3,8 @@
 import { useParams, notFound, useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import Link from "next/link";
-import { Card, Button, Input, Toggle, ModelSelectModal } from "@/shared/components";
+import { Card, Button, Input, Toggle, ModelSelectModal, ScoreFloorModal } from "@/shared/components";
+import { mergeComboStrategy } from "@/shared/utils/comboStrategy";
 import ProviderIcon from "@/shared/components/ProviderIcon";
 import { AI_PROVIDERS, MEDIA_PROVIDER_KINDS } from "@/shared/constants/providers";
 
@@ -54,6 +55,8 @@ export default function ComboDetailPage() {
   const [providers, setProviders] = useState([]);
   const [roundRobin, setRoundRobin] = useState(false);
   const [showPicker, setShowPicker] = useState(false);
+  const [floor, setFloor] = useState(undefined);
+  const [showFloorModal, setShowFloorModal] = useState(false);
   const [logs, setLogs] = useState([]);
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState(null);
@@ -85,6 +88,7 @@ export default function ComboDetailPage() {
       setProviders(c.models || []);
       const s = settingsRes.ok ? await settingsRes.json() : {};
       setRoundRobin(s.comboStrategies?.[c.name]?.fallbackStrategy === "round-robin");
+      setFloor(s.comboStrategies?.[c.name]?.scoreFloor);
       const allLogs = logsRes.ok ? await logsRes.json() : [];
       setLogs(allLogs.filter((l) => typeof l === "string" && l.includes(c.name)).slice(0, 50));
     } catch { /* noop */ }
@@ -149,18 +153,27 @@ export default function ComboDetailPage() {
     await saveCombo({ models: next });
   };
 
-  const handleToggleRoundRobin = async (enabled) => {
-    setRoundRobin(enabled);
+  const saveStrategy = async (patch) => {
     const settingsRes = await fetch("/api/settings", { cache: "no-store" });
-    const s = settingsRes.ok ? await settingsRes.json() : {};
-    const updated = { ...(s.comboStrategies || {}) };
-    if (enabled) updated[combo.name] = { fallbackStrategy: "round-robin" };
-    else delete updated[combo.name];
-    await fetch("/api/settings", {
+    // Saving over settings that could not be read would drop other combos' floors.
+    if (!settingsRes.ok) { alert("Failed to read settings"); return false; }
+    const s = await settingsRes.json();
+    const res = await fetch("/api/settings", {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ comboStrategies: updated }),
+      body: JSON.stringify({ comboStrategies: mergeComboStrategy(s.comboStrategies, combo.name, patch) }),
     });
+    if (!res.ok) alert("Failed to save");
+    return res.ok;
+  };
+
+  const handleToggleRoundRobin = async (enabled) => {
+    setRoundRobin(enabled);
+    await saveStrategy({ fallbackStrategy: enabled ? "round-robin" : undefined });
+  };
+
+  const handleSaveFloor = async (patch) => {
+    if (await saveStrategy(patch)) setFloor(patch.scoreFloor);
   };
 
   const handleDelete = async () => {
@@ -274,6 +287,21 @@ export default function ComboDetailPage() {
               <p className="text-xs text-text-muted">Rotate providers across requests instead of strict fallback order.</p>
             </div>
             <Toggle checked={roundRobin} onChange={handleToggleRoundRobin} />
+            {/* Search and fetch combos hold providers, which have no model scores. */}
+            {(combo.kind === "image" || combo.kind === "tts") && (
+              <Button variant="secondary" size="sm" onClick={() => setShowFloorModal(true)}>
+                {floor ? `Score floor ≥ ${floor.min}` : "Score floor"}
+              </Button>
+            )}
+            {showFloorModal && (
+              <ScoreFloorModal
+                onClose={() => setShowFloorModal(false)}
+                comboName={combo.name}
+                floor={floor}
+                defaultType={combo.kind === "tts" ? "t2a" : "t2i"}
+                onSave={handleSaveFloor}
+              />
+            )}
           </div>
         </div>
       </Card>

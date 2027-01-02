@@ -5,7 +5,7 @@ import { useParams, useRouter } from "next/navigation";
 import Link from "next/link";
 import Image from "next/image";
 import { getProviderIconSrc, markProviderIconMissing } from "@/shared/utils/providerIcon";
-import { Card, Button, Badge, Input, Modal, CardSkeleton, OAuthModal, KiroOAuthWrapper, CursorAuthModal, ZedAuthModal, XiaomiMimoAuthModal, IFlowCookieModal, GitLabAuthModal, Toggle, Select, EditConnectionModal, NoAuthProxyCard, ConfirmModal } from "@/shared/components";
+import { Card, Button, Badge, Input, Modal, CardSkeleton, OAuthModal, KiroOAuthWrapper, CursorAuthModal, ZedAuthModal, XiaomiMimoAuthModal, IFlowCookieModal, GitLabAuthModal, NexusP2pAuthModal, Toggle, Select, EditConnectionModal, NoAuthProxyCard, ConfirmModal } from "@/shared/components";
 import { OAUTH_PROVIDERS, APIKEY_PROVIDERS, FREE_PROVIDERS, FREE_TIER_PROVIDERS, WEB_COOKIE_PROVIDERS, getProviderAlias, isOpenAICompatibleProvider, isAnthropicCompatibleProvider, AI_PROVIDERS } from "@/shared/constants/providers";
 import { getModelsByProviderId, getModelKind } from "@/shared/constants/models";
 import { getThinkingLevels } from "open-sse/providers/thinkingLevels.js";
@@ -189,6 +189,7 @@ export default function ProviderDetailPage() {
     : providerId === "kimi" ? "Kimi Coding OAuth"
     : (providerId === "opencode-go" || providerId === "opencode-zen") ? "OpenCode Console Sign-in"
     : providerId === "opendesign-go" ? "OpenDesign Sign-in"
+    : providerId === "nexus-p2p" ? "Sign in with account"
     : "OAuth";
   const apiKeyConnectionLabel =
     providerId === "xai" ? "xAI API Key"
@@ -1934,6 +1935,16 @@ export default function ProviderDetailPage() {
           onSuccess={handleOAuthSuccess}
           onClose={() => setShowOAuthModal(false)}
         />
+      ) : providerId === "nexus-p2p" ? (
+        // Mounted only while open, so every sign-in starts with empty fields.
+        showOAuthModal && (
+          <NexusP2pAuthModal
+            isOpen
+            connection={connections.find((c) => c.id === reconnectConnectionId)}
+            onSuccess={handleOAuthSuccess}
+            onClose={closeOAuthModal}
+          />
+        )
       ) : (
         <OAuthModal
           isOpen={showOAuthModal}

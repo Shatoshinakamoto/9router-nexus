@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { getComboById, updateCombo, deleteCombo, getComboByName } from "@/lib/localDb";
+import { getComboById, updateCombo, deleteCombo, getComboByName, getSettings, updateSettings } from "@/lib/localDb";
 import { resetComboRotation } from "open-sse/services/combo.js";
 
 // Validate combo name: only a-z, A-Z, 0-9, -, _
@@ -20,6 +20,16 @@ export async function GET(request, { params }) {
     console.log("Error fetching combo:", error);
     return NextResponse.json({ error: "Failed to fetch combo" }, { status: 500 });
   }
+}
+
+// Strategy settings are keyed by combo name. SECURITY: they hold the combo's score floor, so a rename must take
+// them along, or the renamed combo would run unchecked (CWE-636).
+async function moveComboStrategy(from, to) {
+  const strategies = { ...((await getSettings()).comboStrategies || {}) };
+  if (!Object.hasOwn(strategies, from)) return;
+  strategies[to] = strategies[from];
+  delete strategies[from];
+  await updateSettings({ comboStrategies: strategies });
 }
 
 // PUT /api/combos/[id] - Update combo
@@ -52,6 +62,7 @@ export async function PUT(request, { params }) {
     // Invalidate rotation state (models/strategy/name may have changed)
     if (prev?.name) resetComboRotation(prev.name);
     if (combo.name && combo.name !== prev?.name) resetComboRotation(combo.name);
+    if (prev?.name && combo.name && combo.name !== prev.name) await moveComboStrategy(prev.name, combo.name);
 
     return NextResponse.json(combo);
   } catch (error) {

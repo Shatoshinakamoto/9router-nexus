@@ -19,6 +19,7 @@ const SAFE_PSD_FIELDS = [
   "githubLogin", "githubName", "githubEmail", "githubUserId",
   "username", "firstName", "lastName", "authMethod", "authKind",
   "profileArn",
+  "accountService", "gatewayId", // nexus-p2p sign-in (NSR-8): public names, shown when signing in again
 ];
 
 const DEFAULT_PAGE_SIZE = 20;

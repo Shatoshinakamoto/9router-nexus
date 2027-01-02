@@ -24,6 +24,7 @@ import {
   classifyOAuthRefreshError,
 } from "./tokenRefresh/providers.js";
 import { refreshGoogleAiPlanToken } from "./googleAiPlanAuth.js";
+import { refreshNexusP2pToken } from "./nexusP2pAuth.js";
 
 // Re-export all provider refresh functions (preserves public API for all consumers)
 export {
@@ -146,6 +147,8 @@ const REFRESH_HANDLERS = {
   antigravity: (c, log) => refreshGoogleToken(c.refreshToken, PROVIDERS.antigravity.clientId, PROVIDERS.antigravity.clientSecret, log),
   // DPoP-bound grant: the proof key lives in providerSpecificData.dpopJwk
   "google-ai-plan": (c, log) => refreshGoogleAiPlanToken(c, log),
+  // Rotating refresh token; account service and gateway id live in providerSpecificData (NSR-8)
+  "nexus-p2p": (c, log) => refreshNexusP2pToken(c, log),
   claude: (c, log) => refreshClaudeOAuthToken(c.refreshToken, log),
   codex: (c, log) => refreshCodexToken(c.refreshToken, log),
   chatgpt: (c, log) => refreshChatgptToken(c, log),

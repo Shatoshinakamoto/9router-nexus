@@ -1,11 +1,12 @@
 "use client";
 
+import { mergeComboStrategy } from "@/shared/utils/comboStrategy";
 import { useState, useEffect } from "react";
 import { DndContext, closestCenter, KeyboardSensor, PointerSensor, useSensor, useSensors } from "@dnd-kit/core";
 import { arrayMove, SortableContext, sortableKeyboardCoordinates, useSortable, verticalListSortingStrategy } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import { restrictToVerticalAxis, restrictToParentElement } from "@dnd-kit/modifiers";
-import { Card, Button, Modal, Input, CardSkeleton, ModelSelectModal, ConfirmModal, CapacityBadges, Select, Toggle, Badge, SmartPolicyModal } from "@/shared/components";
+import { Card, Button, Modal, Input, CardSkeleton, ModelSelectModal, ConfirmModal, CapacityBadges, Select, Toggle, Badge, SmartPolicyModal, ScoreFloorModal } from "@/shared/components";
 import { useCopyToClipboard } from "@/shared/hooks/useCopyToClipboard";
 import { useModelCaps } from "@/shared/hooks/useModelCaps";
 import { aggregateComboCapabilities } from "open-sse/providers/capabilities.js";
@@ -341,14 +342,7 @@ export default function CombosPage() {
   // patch (strategy back to default "fallback") drops the entry entirely.
   const handleSetComboStrategy = async (comboName, patch) => {
     try {
-      const updated = { ...comboStrategies };
-      const next = { ...(updated[comboName] || {}), ...patch };
-      // Prune to keep settings clean: default fallback with no extras = no entry.
-      if (!next.fallbackStrategy || next.fallbackStrategy === "fallback") {
-        delete updated[comboName];
-      } else {
-        updated[comboName] = next;
-      }
+      const updated = mergeComboStrategy(comboStrategies, comboName, patch);
 
       await persistComboStrategies(updated);
     } catch (error) {
@@ -360,16 +354,9 @@ export default function CombosPage() {
     if (selectedCombos.length === 0 || !strategy) return;
     setBulkBusy(true);
     try {
-      const updated = { ...comboStrategies };
+      let updated = comboStrategies;
       for (const combo of selectedCombos) {
-        if (!strategy || strategy === "fallback") {
-          delete updated[combo.name];
-        } else {
-          updated[combo.name] = {
-            ...(updated[combo.name] || {}),
-            fallbackStrategy: strategy,
-          };
-        }
+        updated = mergeComboStrategy(updated, combo.name, { fallbackStrategy: strategy });
       }
       await persistComboStrategies(updated);
     } catch (error) {
@@ -670,6 +657,7 @@ function ComboCard({ combo, getCaps, comboByName = {}, activeProviders = [], cop
   const [showJudgeSelect, setShowJudgeSelect] = useState(false);
   const [showRouterSelect, setShowRouterSelect] = useState(false);
   const [showPolicyModal, setShowPolicyModal] = useState(false);
+  const [showFloorModal, setShowFloorModal] = useState(false);
   const current = strategy.fallbackStrategy || "fallback";
   const judge = strategy.judgeModel || "";
   const routerModel = strategy.routerModel || "";
@@ -812,7 +800,15 @@ function ComboCard({ combo, getCaps, comboByName = {}, activeProviders = [], cop
             />
           </div>
 
-          <div className="grid grid-cols-3 gap-1 sm:flex">
+          <div className="grid grid-cols-4 gap-1 sm:flex">
+            <button
+              onClick={(e) => { e.stopPropagation(); setShowFloorModal(true); }}
+              className={`flex flex-col items-center rounded px-2 py-1 transition-colors hover:bg-black/5 hover:text-primary dark:hover:bg-white/5 ${strategy.scoreFloor ? "text-primary" : "text-text-muted"}`}
+              title={strategy.scoreFloor ? `Score floor: ${strategy.scoreFloor.type || "t2t"} at least ${strategy.scoreFloor.min}` : "Set a minimum benchmark score"}
+            >
+              <span className="material-symbols-outlined text-[18px]">speed</span>
+              <span className="text-[10px] leading-tight">{strategy.scoreFloor ? `≥ ${strategy.scoreFloor.min}` : "Floor"}</span>
+            </button>
             <button
               onClick={(e) => { e.stopPropagation(); onCopy(combo.name, `combo-${combo.id}`); }}
               className="flex flex-col items-center rounded px-2 py-1 text-text-muted transition-colors hover:bg-black/5 hover:text-primary dark:hover:bg-white/5"
@@ -867,6 +863,15 @@ function ComboCard({ combo, getCaps, comboByName = {}, activeProviders = [], cop
           kindFilter="systemone"
           addedModelValues={routerModel ? [routerModel] : []}
           closeOnSelect={true}
+        />
+      )}
+
+      {showFloorModal && (
+        <ScoreFloorModal
+          onClose={() => setShowFloorModal(false)}
+          comboName={combo.name}
+          floor={strategy.scoreFloor}
+          onSave={onSetStrategy}
         />
       )}
 
